@@ -1,8 +1,8 @@
 Package: projpred
 Encoding: UTF-8
 Title: Projection Predictive Feature Selection
-Version: 2.10.0
-Date: 2025-12-05
+Version: 2.11.0
+Date: 2026-09-30
 Authors@R: c(person("Juho", "Piironen", role = c("aut"),
                     email = "juho.t.piironen@gmail.com"),
              person("Markus", "Paasiniemi", role = "aut"),
@@ -49,10 +49,10 @@ Suggests: ggrepel, ggfortify, rstanarm, brms, nlme, optimx, ucminf,
 LinkingTo: Rcpp, RcppArmadillo
 Additional_repositories: https://stan-dev.r-universe.dev/
 LazyData: TRUE
-RoxygenNote: 7.3.3
 VignetteBuilder: knitr, rmarkdown
+Config/roxygen2/version: 8.0.0
 NeedsCompilation: yes
-Packaged: 2025-12-05 16:04:36 UTC; osvaldo
+Packaged: 2026-09-30 17:19:57 UTC; osvaldo
 Author: Juho Piironen [aut],
   Markus Paasiniemi [aut],
   Alejandro Catalina [aut],
@@ -70,4 +70,4 @@ Author: Juho Piironen [aut],
   Juho Timonen [ctb]
 Maintainer: Osvaldo Martin <aloctavodia@gmail.com>
 Repository: CRAN
-Date/Publication: 2025-12-06 13:30:02 UTC
+Date/Publication: 2026-09-30 23:00:02 UTC
