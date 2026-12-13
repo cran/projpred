@@ -134,7 +134,8 @@ column \code{cv_proportions_diag} of the summary table.}
 bootstrapping (if applicable; see argument \code{stats}). Currently, relevant
 arguments are \code{B} (the number of bootstrap samples, defaulting to \code{2000})
 and \code{seed} (see \code{\link[=set.seed]{set.seed()}}, but defaulting to \code{NA} so that \code{\link[=set.seed]{set.seed()}}
-is not called within that function at all).}
+is not called within that function at all). Other arguments give a
+warning.}
 }
 \value{
 An object of class \code{vselsummary}. The elements of this object are not
@@ -159,7 +160,8 @@ for:
 \item the traditional projection,
 \item the latent projection with \code{resp_oscale = FALSE},
 \item the latent projection with \code{resp_oscale = TRUE} in combination with
-\verb{<refmodel>$family$cats} being \code{NULL}.
+\verb{<refmodel>$family$cats} being \code{NULL}, except for a reference model of
+family \code{cox} (see below).
 }
 
 The \code{stats} option \code{"acc"} (= \code{"pctcorr"}) is only available for:
@@ -184,6 +186,11 @@ latent projection with \code{resp_oscale = TRUE} in combination with
 
 Note that the \code{stats} option \code{"auc"} is not supported in case of subsampled
 LOO-CV (see argument \code{nloo} of \code{\link[=cv_varsel]{cv_varsel()}}).
+
+For a reference model of family \code{cox} (for example from \pkg{brms}), the
+latent projection with \code{resp_oscale = TRUE} allows only the \code{stats}
+options \code{"elpd"}, \code{"mlpd"}, and \code{"gmpd"}, as well as custom performance
+statistics.
 }
 \examples{
 \dontshow{if (requireNamespace("rstanarm", quietly = TRUE)) withAutoprint(\{ # examplesIf}

@@ -26,6 +26,7 @@
   cumulate = FALSE,
   text_angle = getOption("projpred.plot_vsel_text_angle", 45),
   size_position = getOption("projpred.plot_vsel_size_position", "primary_x_top"),
+  show_fulldata_path = getOption("projpred.plot_vsel_show_fulldata_path", FALSE),
   ...
 )
 }
@@ -206,11 +207,17 @@ x-axis. Currently, \code{"primary_x_top"} and \code{"secondary_x"} may not be
 combined with \code{ranking_nterms_max = NA} (i.e., only \code{"primary_x_bottom"}
 works with \code{ranking_nterms_max = NA}).}
 
+\item{show_fulldata_path}{A single logical value. If \code{TRUE}, the plot
+also shows (in gray, moved slightly to the right) the LOO CV results of
+the submodels along the full-data predictor ranking. Only for
+\code{\link[=cv_varsel]{cv_varsel()}} output with \code{cv_method = "LOO"} and \code{validate_search = TRUE}. See section "Search overfit" below.}
+
 \item{...}{Arguments passed to the internal function which is used for
 bootstrapping (if applicable; see argument \code{stats}). Currently, relevant
 arguments are \code{B} (the number of bootstrap samples, defaulting to \code{2000})
 and \code{seed} (see \code{\link[=set.seed]{set.seed()}}, but defaulting to \code{NA} so that \code{\link[=set.seed]{set.seed()}}
-is not called within that function at all).}
+is not called within that function at all). Other arguments give a
+warning.}
 }
 \value{
 A \pkg{ggplot2} plotting object (of class \code{gg} and \code{ggplot}). If
@@ -234,7 +241,8 @@ for:
 \item the traditional projection,
 \item the latent projection with \code{resp_oscale = FALSE},
 \item the latent projection with \code{resp_oscale = TRUE} in combination with
-\verb{<refmodel>$family$cats} being \code{NULL}.
+\verb{<refmodel>$family$cats} being \code{NULL}, except for a reference model of
+family \code{cox} (see below).
 }
 
 The \code{stats} option \code{"acc"} (= \code{"pctcorr"}) is only available for:
@@ -259,6 +267,11 @@ latent projection with \code{resp_oscale = TRUE} in combination with
 
 Note that the \code{stats} option \code{"auc"} is not supported in case of subsampled
 LOO-CV (see argument \code{nloo} of \code{\link[=cv_varsel]{cv_varsel()}}).
+
+For a reference model of family \code{cox} (for example from \pkg{brms}), the
+latent projection with \code{resp_oscale = TRUE} allows only the \code{stats}
+options \code{"elpd"}, \code{"mlpd"}, and \code{"gmpd"}, as well as custom performance
+statistics.
 }
 \section{Horizontal lines}{
 As long as the reference model's performance is computable, it is always
@@ -270,6 +283,36 @@ case of the MLPD or the GMPD or \code{deltas = FALSE} or \code{deltas = "mixed"}
 shown as a dot-dashed gray horizontal line for the reference model and, if
 \code{baseline = "best"}, as a long-dashed green horizontal line for the baseline
 model.
+}
+
+\section{Search overfit}{
+With \code{validate_search = TRUE}, the search is repeated in each LOO CV fold,
+so the results include the selection of the predictor terms. With
+\code{show_fulldata_path = TRUE}, the plot also shows (gray triangles) the
+results of the submodels along the full-data predictor ranking. For a
+submodel size, the gray value minus the black value estimates the search
+overfit: how much better the full-data predictor ranking seems because its
+search used all observations. The subtitle names the source of the gray
+results:
+\itemize{
+\item By default, \code{\link[=cv_varsel]{cv_varsel()}} stores the fast PSIS-LOO CV along the full-data
+search path, as with \code{validate_search = FALSE}. It projects only once
+with all observations and uses PSIS-LOO weights on the projected draws.
+So the gray minus black difference also contains a difference of the
+two methods, which the submodel of size 0 (no search) shows. Its size
+depends on the projected draws (\code{ndraws_pred}, \code{nclusters_pred}) and on
+\code{refit_prj}.
+\item With \code{cv_varsel(fulldata_path = TRUE)}, each fold also evaluates the
+submodels along the full-data predictor ranking, in the same way as the
+submodels along the predictor ranking of the fold. For a submodel size
+where the first terms of both rankings are the same set, both submodels
+are the same, so the difference is zero there.
+}
+
+The searches of the folds can use weight perturbation (see \code{\link[=cv_varsel]{cv_varsel()}}),
+so they are not exactly the full-data search without one observation. For
+\code{deltas = TRUE} and \code{deltas = "mixed"}, both series use the same baseline
+model (from the results with validated search if \code{baseline = "best"}).
 }
 
 \examples{

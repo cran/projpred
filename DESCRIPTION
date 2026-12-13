@@ -1,8 +1,8 @@
 Package: projpred
 Encoding: UTF-8
 Title: Projection Predictive Feature Selection
-Version: 3.0.0
-Date: 2026-11-20
+Version: 3.1.0
+Date: 2026-12-11
 Authors@R: c(person("Juho", "Piironen", role = c("aut"),
                     email = "juho.t.piironen@gmail.com"),
              person("Markus", "Paasiniemi", role = "aut"),
@@ -40,20 +40,22 @@ BugReports: https://github.com/stan-dev/projpred/issues/
 Depends: R (>= 4.4.0)
 Imports: methods, utils, parallel, Rcpp, ggplot2, scales, rstantools
         (>= 2.0.0), loo (>= 2.10.1), posterior (>= 1.7.0), lme4 (>=
-        2.0-1), mvtnorm, mgcv, gamm4 (>= 0.3-0), abind, MASS, ordinal,
-        nnet, mclogit, reformulas,
-Suggests: ggrepel, ggfortify, rstanarm, brms, nlme, Matrix, optimx,
-        ucminf, testthat (>= 3.1.7), withr (>= 3.0.3), vdiffr, knitr,
-        rmarkdown, glmnet, cmdstanr, rlang, bayesplot (>= 1.5.0),
-        future (>= 1.49.0), future.mirai (>= 0.10.1), parallelly,
-        globals, progressr, codetools
+        2.0-1), Matrix (>= 1.6-0), mvtnorm, mgcv, gamm4 (>= 0.3-0),
+        abind, MASS, ordinal, nnet, mclogit, reformulas, rlang (>=
+        1.0.0),
+Suggests: ggrepel, ggfortify, rstanarm, brms, nlme, optimx, ucminf,
+        testthat (>= 3.1.7), withr (>= 3.0.3), vdiffr, knitr,
+        rmarkdown, glmnet, cmdstanr, bayesplot (>= 1.5.0), future (>=
+        1.49.0), future.mirai (>= 0.10.1), parallelly, globals,
+        progressr, codetools
 LinkingTo: Rcpp, RcppArmadillo
 Additional_repositories: https://stan-dev.r-universe.dev/
 LazyData: TRUE
 VignetteBuilder: knitr, rmarkdown
 Config/roxygen2/version: 8.1.1
+Config/testthat/edition: 3
 NeedsCompilation: yes
-Packaged: 2026-11-20 18:50:19 UTC; osvaldo
+Packaged: 2026-12-13 09:24:48 UTC; osvaldo
 Author: Juho Piironen [aut],
   Markus Paasiniemi [aut],
   Alejandro Catalina [aut],
@@ -71,4 +73,4 @@ Author: Juho Piironen [aut],
   Juho Timonen [ctb]
 Maintainer: Osvaldo Martin <aloctavodia@gmail.com>
 Repository: CRAN
-Date/Publication: 2026-11-20 20:10:12 UTC
+Date/Publication: 2026-12-13 12:20:02 UTC

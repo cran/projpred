@@ -1,6 +1,6 @@
 # projpred's Laplace fit of binomial and Poisson multilevel submodels with
 # random intercepts (mlvl_laplace()). These tests need no reference model fits,
-# so they also run on CRAN.
+# so the fast ones also run on CRAN.
 
 # Data with two grouping variables (`g` with 8 levels, `h` with 4 levels, with
 # disjoint level names), a linear predictor `eta` and integer responses.
@@ -127,6 +127,7 @@ test_that(paste(
   "mlvl_laplace() gives the glmer() fit for integer binomial and Poisson",
   "responses"
 ), {
+  skip_on_cran()
   d <- dat_mlvl()
   cases <- list(
     bern = list(fml = y_bern ~ x + z + (1 | g) + (1 | h), fam = binomial()),
@@ -267,6 +268,7 @@ test_that(paste(
   "fit_glmer_callback() uses glmer() for the cases that mlvl_laplace() does",
   "not handle"
 ), {
+  skip_on_cran()
   d <- dat_mlvl()
   expect_glmer <- function(fit) {
     expect_s4_class(fit, "glmerMod")
@@ -309,7 +311,16 @@ test_that(paste(
   expect_s3_class(fit, "projpred_mlvl")
   expect_identical(fit$optinfo$message,
                    "lme4::glmer() fit (Laplace fit: mocked)")
-  fit_g <- glmer_tst(fml, d, binomial())
+  # The reference uses the family, the control and the weights of the glmer()
+  # fallback. With lme4 < 2.1-1, glmer_family() gives a family that lme4 does
+  # not know, so lme4 computes the deviance with other code than for
+  # binomial(), and the optimum can differ by more than the tolerance:
+  fam_g <- glmer_family(binomial())
+  d$.w_tst <- rep(1, nrow(d))
+  fit_g <- suppressWarnings(suppressMessages(lme4::glmer(
+    fml, data = d, family = fam_g, weights = .w_tst,
+    control = glmer_control(lme4::glmerControl(optimizer = "bobyqa"), fam_g)
+  )))
   expect_equal(fit$coefficients, lme4::fixef(fit_g), tolerance = 1e-8)
   expect_equal(get_subparams(fit, nm_scheme = "rstanarm"),
                get_subparams(fit_g, nm_scheme = "rstanarm"), tolerance = 1e-8)
@@ -325,7 +336,6 @@ test_that(paste(
     fit_mlvl_tst(fml_frac, d, binomial())
   ))
   expect_s3_class(fit_frac, "projpred_mlvl")
-  fam_g <- glmer_family(binomial())
   fit_g_frac <- suppressWarnings(suppressMessages(lme4::glmer(
     fml_frac, data = d, family = fam_g,
     control = glmer_control(lme4::glmerControl(optimizer = "bobyqa"), fam_g)
@@ -343,6 +353,7 @@ test_that(paste(
   "as_glmerMod() gives a `glmerMod` object with the parameters and the",
   "predictions of the `projpred_mlvl` fit"
 ), {
+  skip_on_cran()
   d <- dat_mlvl()
   d$y_frac <- plogis(d$eta + 0.3 * d$z)
   d$y_mean <- exp(d$eta + 0.3 * d$z)
@@ -522,15 +533,69 @@ test_that(paste(
   withr::local_options(projpred.mlvl_pred_new = TRUE)
   prd_new <- subprd(list(fit), nd)
   expect_false(isTRUE(all.equal(prd_new[3, 1], prd_fixed[[3]])))
-  # Overlapping level sets of the grouping variables:
-  nd$h <- factor(c("g1", "h1", "h1", "h1", "h1", "h1"))
-  expect_error(subprd(list(fit), nd), "disjoint level sets")
+  # Overlapping level sets of the grouping variables: the level "g1" of `h` is
+  # new for `h`, so it gets a draw (and not the intercept of level "g1" of `g`):
+  withr::local_options(projpred.mlvl_pred_new = FALSE)
+  nd$h <- factor(c("h1", "h1", "g1", "h1", "h1", "h1"))
+  withr::local_seed(2)
+  prd_ovl <- subprd(list(fit), nd)
+  expect_identical(dim(prd_ovl), c(6L, 1L))
+  b_g <- fit$ranef$g
+  b_h <- fit$ranef$h
+  eta_fixed <- drop(cbind(1, nd$x) %*% fit$coefficients[c("(Intercept)", "x")])
+  b_h_g1 <- prd_ovl[3, 1] - eta_fixed[3] - b_g[["g1"]]
+  expect_false(isTRUE(all.equal(b_h_g1, b_g[["g1"]])))
+  expect_false(isTRUE(all.equal(b_h_g1, 0)))
+  # The row with existing levels of both grouping variables:
+  expect_equal(unname(prd_ovl[5, 1]),
+               unname(eta_fixed[5] + b_g[["g2"]] + b_h[["h1"]]))
+})
+
+test_that(paste(
+  "subprd_mlvl() gives the predictions of the single fits, with one model",
+  "matrix for draws with the same design and one per draw otherwise"
+), {
+  d <- dat_mlvl()
+  d$f <- factor(paste0("f", rep(1:3, length.out = nrow(d))))
+  fits <- lapply(c(0, 0.3, -0.2), function(shift) {
+    d$y_s <- plogis(d$eta + shift + 0.2 * (d$f == "f2"))
+    fit_mlvl_tst(y_s ~ x + f + (1 | g) + (1 | h), d, binomial())
+  })
+  expect_true(all(vapply(fits, inherits, logical(1), "projpred_mlvl")))
+  # A fit with other population-level terms:
+  d$y_s <- plogis(d$eta)
+  fit_other <- fit_mlvl_tst(y_s ~ z + (1 | g) + (1 | h), d, binomial())
+  nd <- d[1:8, ]
+  nd$g <- factor(c(paste0("g", 1:6), "g_new1", "g_new2"))
+  # Counts the model matrices:
+  n_mm <- 0L
+  subprd_mlvl_x_orig <- subprd_mlvl_x
+  local_mocked_bindings(
+    subprd_mlvl_x = function(...) {
+      n_mm <<- n_mm + 1L
+      subprd_mlvl_x_orig(...)
+    }
+  )
+  cases <- list(same = fits, mixed = c(fits[1:2], list(fit_other)))
+  n_mm_expected <- c(same = 1L, mixed = 3L)
+  for (nm in names(cases)) {
+    n_mm <- 0L
+    prd <- withr::with_seed(7, subprd_mlvl(cases[[nm]], nd))
+    n_mm_joint <- n_mm
+    prd_single <- withr::with_seed(7, do.call(cbind, lapply(
+      cases[[nm]], function(fit) subprd_mlvl(list(fit), nd)
+    )))
+    dimnames(prd_single) <- dimnames(prd)
+    expect_equal(prd, prd_single, tolerance = 1e-12, info = nm)
+    expect_identical(n_mm_joint, n_mm_expected[[nm]], info = nm)
+  }
 })
 
 test_that(paste(
   "cv_varsel() with LOO validated search and weight perturbation uses",
   "mlvl_laplace() with non-integer observation weights"
 ), {
+  skip_on_cran()
   withr::local_seed(3)
   n <- 60
   S <- 20
@@ -551,8 +616,9 @@ test_that(paste(
   mlvl_laplace_orig <- mlvl_laplace
   rec <- list()
   local_mocked_bindings(mlvl_laplace = function(formula, data, family,
-                                                weights = NULL) {
-    fit <- mlvl_laplace_orig(formula, data, family, weights)
+                                                weights = NULL,
+                                                offset = NULL) {
+    fit <- mlvl_laplace_orig(formula, data, family, weights, offset)
     rec[[length(rec) + 1L]] <<- list(w = weights, fit = fit)
     fit
   })
@@ -567,7 +633,7 @@ test_that(paste(
     rec <- list()
     cvvs <- suppressWarnings(suppressMessages(cv_varsel(
       ref, cv_method = "LOO", validate_search = TRUE, method = "forward",
-      nloo = 4, ndraws = 4, ndraws_pred = 8, nterms_max = 2, seed = 5,
+      nloo = 4, nclusters = 4, ndraws_pred = 8, nterms_max = 2, seed = 5,
       verbose = FALSE
     )))
     expect_identical(cvvs$loo_perturb_alpha, 10, info = fam_nm)
@@ -577,9 +643,9 @@ test_that(paste(
       any(abs(r$w - round(r$w)) > 1e-8)
     }, logical(1))
     expect_true(any(w_nonint), info = fam_nm)
-    expect_true(all(vapply(rec[w_nonint], function(r) {
+    expect_all_true_tst(vapply(rec[w_nonint], function(r) {
       inherits(r$fit, "projpred_mlvl")
-    }, logical(1))), info = fam_nm)
-    expect_true(all(is.finite(summary(cvvs)$perf_sub$elpd)), info = fam_nm)
+    }, logical(1)), info = fam_nm)
+    expect_all_true_tst(is.finite(summary(cvvs)$perf_sub$elpd), info = fam_nm)
   }
 })

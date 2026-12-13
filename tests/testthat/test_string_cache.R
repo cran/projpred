@@ -1,5 +1,3 @@
-context("cache of results that depend only on strings")
-
 test_that("cached_by_strings() returns the cached value and empties the cache", {
   n_calls <- 0
   compute <- function() {
@@ -29,6 +27,7 @@ test_that("cached_by_strings() returns the cached value and empties the cache", 
 })
 
 test_that("the cached functions give the results of the uncached ones", {
+  skip_on_cran()
   if (!is.null(string_cache$tab)) {
     utils::clrhash(string_cache$tab)
   }

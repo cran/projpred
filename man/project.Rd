@@ -7,7 +7,6 @@
 project(
   object,
   nterms = NULL,
-  solution_terms = predictor_terms,
   predictor_terms = NULL,
   refit_prj = TRUE,
   ndraws = 400,
@@ -24,23 +23,22 @@ particular, objects of class \code{refmodel}).}
 \item{nterms}{Only relevant if \code{object} is of class \code{vsel} (returned by
 \code{\link[=varsel]{varsel()}} or \code{\link[=cv_varsel]{cv_varsel()}}). Ignored if \code{!is.null(predictor_terms)}.
 Number of terms for the submodel (the corresponding combination of
-predictor terms is taken from \code{object}). If a numeric vector, then the
+predictor terms is taken from \code{object}): a non-negative whole number, at
+most the length of the predictor ranking. If a numeric vector, then the
 projection is performed for each element of this vector. If \code{NULL} (and
 \code{is.null(predictor_terms)}), then the value suggested by \code{\link[=suggest_size]{suggest_size()}}
 is taken (with default arguments for \code{\link[=suggest_size]{suggest_size()}}, implying that this
 suggested size is based on the ELPD). Note that \code{nterms} does not count the
 intercept, so use \code{nterms = 0} for the intercept-only model.}
 
-\item{solution_terms}{Deprecated. Please use argument \code{predictor_terms}
-instead.}
-
 \item{predictor_terms}{If not \code{NULL}, then this needs to be a character
 vector of predictor terms for the submodel onto which the projection will
 be performed. Argument \code{nterms} is ignored in that case. For an \code{object}
 which is not of class \code{vsel}, \code{predictor_terms} must not be \code{NULL}. If a
-submodel has a linear term and a smooth term of the same variable (for
-example, \code{x} and \code{s(x)}), the projection drops the linear term and gives a
-message. The coefficient of this linear term is not identifiable.}
+submodel has a linear term and a smooth term or a \code{mo()} term of the same
+variable (for example, \code{x} and \code{s(x)}, or \code{x} and \code{mo(x)}), the projection
+drops the linear term and gives a message. The coefficient of this linear
+term is not identifiable.}
 
 \item{refit_prj}{A single logical value indicating whether to fit the
 submodels (again) (\code{TRUE}) or---if \code{object} is of class \code{vsel}---to re-use
@@ -80,14 +78,21 @@ value or a single numeric value work as well.}
 
 \item{...}{Arguments passed to \code{\link[=get_refmodel]{get_refmodel()}} (if \code{\link[=get_refmodel]{get_refmodel()}} is
 actually used; see argument \code{object}) as well as to the divergence
-minimizer (if \code{refit_prj} is \code{TRUE}).}
+minimizer (if \code{refit_prj} is \code{TRUE}). A name close to an argument of
+\code{\link[=project]{project()}} (a misspelled argument) gives a warning.}
 }
 \value{
 If the projection is performed onto a single submodel (i.e.,
 \code{length(nterms) == 1 || !is.null(predictor_terms)}), an object of class
 \code{projection} which is a \code{list} containing the following elements:
 \describe{
-\item{\code{dis}}{Projected draws for the dispersion parameter.}
+\item{\code{dis}}{Projected draws for the dispersion parameter (for the
+reference model draws of section "Details": the dispersion draws of the
+reference model).}
+\item{\code{lost_sd}}{For the latent projection, the SD of the lost signal
+for each projected draw (see argument \code{latent_lost} of
+\code{\link[=extend_family]{extend_family()}}). Zeros for the reference model draws of section
+"Details", for \code{latent_lost = "none"}, and for other projections.}
 \item{\code{ce}}{The cross-entropy part of the Kullback-Leibler (KL)
 divergence from the reference model to the submodel. For some families,
 this is not the actual cross-entropy, but a reduced one where terms which
@@ -102,7 +107,9 @@ projected draw). This is the same as the return value of the
 \code{div_minimizer} function (see \code{\link[=init_refmodel]{init_refmodel()}}), except if \code{\link[=project]{project()}}
 was used with an \code{object} of class \code{vsel} based on an L1 search as well
 as with \code{refit_prj = FALSE}, in which case this is the output from an
-internal \emph{L1-penalized} divergence minimizer.}
+internal \emph{L1-penalized} divergence minimizer. For the reference model
+draws of section "Details", this is an object of class
+\code{projpred_ref_draws} with the indices of these draws.}
 \item{\code{cl_ref}}{A numeric vector of length equal to the number of
 posterior draws in the reference model, containing the cluster indices of
 these draws.}
@@ -146,6 +153,14 @@ coarse clustering or thinning of the reference model's posterior draws (by
 default, \code{\link[=varsel]{varsel()}} and \code{\link[=cv_varsel]{cv_varsel()}} use \code{nclusters = 20}). Consequently,
 \code{\link[=project]{project()}} with \code{refit_prj = FALSE} then inherits this coarse clustering
 or thinning.
+
+If \code{object} is of class \code{vsel} and its results for the submodel with all
+search terms are those of the reference model (see section "Submodel with
+all terms of the reference model" in \link{projpred-package}), \code{\link[=project]{project()}}
+returns \code{ndraws} thinned draws of the reference model for this submodel
+size, not a projection, and gives a warning. With \code{nclusters}, the number
+of these thinned draws is \code{nclusters}. \code{refit_prj} has no effect for this
+size. To project onto this submodel, use argument \code{predictor_terms}.
 }
 \examples{
 \dontshow{if (requireNamespace("rstanarm", quietly = TRUE)) withAutoprint(\{ # examplesIf}

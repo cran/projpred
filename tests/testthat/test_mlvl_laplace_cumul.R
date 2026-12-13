@@ -1,6 +1,6 @@
 # projpred's Laplace fit of cumulative-link multilevel submodels with one
 # group-level intercept term (mlvl_laplace_cumul()). These tests need no
-# reference model fits, so they also run on CRAN.
+# reference model fits, so the fast ones also run on CRAN.
 
 links_cumul_tst <- c("logit", "probit", "loglog", "cloglog", "cauchit")
 
@@ -75,11 +75,11 @@ test_that("mlvl_cumul_c() gives the gradient of its objective for each link", {
   for (link in links_cumul_tst) {
     code <- mlvl_cumul_link(link)$code
     obj <- function(par) {
-      mlvl_cumul_c(par[1:3], par[4:5], par[6], x, grp, 6L, y, w, rep(0, 6),
-                   code, FALSE)$L
+      mlvl_cumul_c(par[1:3], par[4:5], par[6], x, grp, 6L, y, w,
+                   numeric(nrow(x)), rep(0, 6), code, FALSE)$L
     }
     ev <- mlvl_cumul_c(par[1:3], par[4:5], par[6], x, grp, 6L, y, w,
-                       rep(0, 6), code, TRUE)
+                       numeric(nrow(x)), rep(0, 6), code, TRUE)
     grad_fd <- vapply(seq_along(par), function(j) {
       h <- 1e-5
       e <- replace(numeric(length(par)), j, h)
@@ -91,14 +91,15 @@ test_that("mlvl_cumul_c() gives the gradient of its objective for each link", {
     keep <- w > 0
     expect_equal(
       mlvl_cumul_c(par[1:3], par[4:5], par[6], x[keep, ], grp[keep], 6L,
-                   y[keep], w[keep], rep(0, 6), code, FALSE)$L,
+                   y[keep], w[keep], numeric(sum(keep)), rep(0, 6), code,
+                   FALSE)$L,
       ev$L, info = link
     )
   }
   # Thresholds that do not increase:
   expect_identical(
     mlvl_cumul_c(c(0.5, 0.1, 1.2), par[4:5], par[6], x, grp, 6L, y, w,
-                 rep(0, 6), 1L, FALSE)$L,
+                 numeric(nrow(x)), rep(0, 6), 1L, FALSE)$L,
     Inf
   )
 })
@@ -107,6 +108,7 @@ test_that(paste(
   "mlvl_cumul_c() gives `Inf` or a finite objective and gradient for extreme",
   "parameter values"
 ), {
+  skip_on_cran()
   dat <- dat_cumul_tst(n = 60, n_grp = 6)
   x <- as.matrix(dat$d_aug[, c("x", "z")])
   grp <- as.integer(dat$d_aug$g) - 1L
@@ -125,10 +127,10 @@ test_that(paste(
     code <- mlvl_cumul_link(link)$code
     obj <- function(par) {
       mlvl_cumul_c(par[1:3], par[4:5], par[6], x, grp, 6L, y, dat$w,
-                   rep(0, 6), code, FALSE)$L
+                   numeric(nrow(x)), rep(0, 6), code, FALSE)$L
     }
     ev <- mlvl_cumul_c(par[1:3], par[4:5], par[6], x, grp, 6L, y, dat$w,
-                       rep(0, 6), code, TRUE)
+                       numeric(nrow(x)), rep(0, 6), code, TRUE)
     expect_true(is.finite(ev$L), info = link)
     grad_fd <- vapply(seq_along(par), function(j) {
       h <- 1e-5
@@ -144,12 +146,12 @@ test_that(paste(
     for (alpha in alphas) {
       for (tau in c(0, 0.5, 30)) {
         ev <- mlvl_cumul_c(alpha, c(0.1, 20), tau, x, grp, 6L, y, dat$w,
-                           rep(0, 6), code, TRUE)
+                           numeric(nrow(x)), rep(0, 6), code, TRUE)
         info_str <- paste(link, paste(alpha, collapse = " "), tau)
         expect_false(is.nan(ev$L), info = info_str)
         if (is.finite(ev$L)) {
-          expect_true(all(is.finite(ev$grad)), info = info_str)
-          expect_true(all(is.finite(ev$u)), info = info_str)
+          expect_all_true_tst(is.finite(ev$grad), info = info_str)
+          expect_all_true_tst(is.finite(ev$u), info = info_str)
         } else {
           expect_identical(ev$L, Inf, info = info_str)
         }
@@ -167,7 +169,8 @@ test_that(paste(
   des <- mlvl_cumul_design(y ~ x + z + (1 | g), dat$d_aug, dat$w)
   ev <- function(maxit) {
     mlvl_cumul_c(c(-1, 0, 1), c(0.5, -0.5), 2, des$x, des$grp, des$nlev,
-                 des$y, des$w, rep(0, des$nlev), 1L, FALSE, maxit = maxit)
+                 des$y, des$w, numeric(nrow(des$x)), rep(0, des$nlev),
+                 1L, FALSE, maxit = maxit)
   }
   expect_lt(ev(50)$gmax, 1e-8)
   expect_gt(ev(1)$gmax, 1e-6)
@@ -190,6 +193,7 @@ test_that(paste(
 })
 
 test_that("mlvl_laplace_cumul() gives the clmm() fit for each link", {
+  skip_on_cran()
   skip_if_not_installed("ordinal")
   for (link in links_cumul_tst) {
     dat <- dat_cumul_tst(link)
@@ -243,7 +247,7 @@ test_that("mlvl_laplace_cumul() gives the clmm() fit for each link", {
   # Link `probit_approx` of brms is fitted as `probit`:
   dat <- dat_cumul_tst("probit")
   expect_equal(fit_cumul_tst(dat, "probit_approx"),
-               fit_cumul_tst(dat, "probit"))
+               fit_cumul_tst(dat, "probit"), ignore_formula_env = TRUE)
 })
 
 test_that(paste(
@@ -299,6 +303,7 @@ test_that(paste(
   "fit_cumul_mlvl() uses clmm() for the cases that mlvl_laplace_cumul() does",
   "not handle"
 ), {
+  skip_on_cran()
   skip_if_not_installed("ordinal")
   dat <- dat_cumul_tst(n = 120, n_grp = 6)
   expect_clmm <- function(fit) {
@@ -353,6 +358,7 @@ test_that(paste(
   "fit_cumul_mlvl() refits with clmm() if mlvl_laplace_cumul() does not",
   "converge, and returns the clmm() fit as a `projpred_mlvl_cumul` object"
 ), {
+  skip_on_cran()
   skip_if_not_installed("ordinal")
   local_mocked_bindings(mlvl_cumul_optim = function(des, link, ...) {
     list(alpha = c(-1, 0, 1), beta = rep(0, ncol(des$x)), tau = 1,
@@ -388,6 +394,7 @@ test_that(paste(
   "mlvl_laplace_cumul() gives the clmm() fit for factor predictors, a",
   "numeric grouping variable and a submodel without predictors"
 ), {
+  skip_on_cran()
   skip_if_not_installed("ordinal")
   fmls <- list(y ~ x + f + (1 | g), y ~ x + (1 | g_num), y ~ 1 + (1 | g),
                y ~ (1 | g))
@@ -414,11 +421,16 @@ test_that(paste(
     prd <- subprd_augdat(list(fit), nd)
     prd_c <- subprd_augdat(list(fit_c), nd)
     expect_identical(dimnames(prd), dimnames(prd_c), info = info_str)
-    expect_true(all(is.finite(prd)), info = info_str)
-    # The clmm() path gives `Inf` for a cumulative probability that is 1 in
-    # double precision:
-    is_fin <- is.finite(prd_c)
-    expect_equal(prd[is_fin], prd_c[is_fin], tolerance = 1e-3,
+    expect_all_true_tst(is.finite(prd), info = info_str)
+    # The clmm() path applies the link function to sums of the category
+    # probabilities without the group-level effects, and then adds these
+    # effects. For such a cumulative probability near 1, the rounding of the
+    # sums changes the result by more than the tolerance (or gives `Inf`), so
+    # compare only the other predictions:
+    p_fix <- cdf_cumul_tst(prd - repair_re(fit_c, nd), link)
+    is_cmp <- is.finite(prd_c) & p_fix > 1e-8 & p_fix < 1 - 1e-8
+    expect_gte(sum(is_cmp), 5, label = paste("compared:", info_str))
+    expect_equal(prd[is_cmp], prd_c[is_cmp], tolerance = 1e-3,
                  info = info_str)
   }
 })
@@ -457,7 +469,7 @@ test_that(paste(
 test_that("the methods for `projpred_mlvl_cumul` objects work", {
   dat <- dat_cumul_tst(n = 120, n_grp = 6)
   fit <- fit_cumul_tst(dat)
-  expect_equal(formula(fit), y ~ x + z + (1 | g))
+  expect_equal(formula(fit), y ~ x + z + (1 | g), ignore_formula_env = TRUE)
   prd <- predict(fit, dat$d[1:4, ])
   expect_identical(dimnames(prd), list(as.character(1:4), c("1|2", "2|3",
                                                             "3|4")))
@@ -475,6 +487,7 @@ test_that(paste(
   "cv_varsel() with LOO validated search and weight perturbation uses",
   "mlvl_laplace_cumul() with perturbed weights and gives the clmm() results"
 ), {
+  skip_on_cran()
   skip_if_not_installed("ordinal")
   withr::local_seed(8)
   n <- 60
@@ -514,15 +527,16 @@ test_that(paste(
   run_cv <- function() {
     suppressWarnings(suppressMessages(cv_varsel(
       ref, cv_method = "LOO", validate_search = TRUE, method = "forward",
-      nloo = 4, ndraws = 4, ndraws_pred = 8, nterms_max = 2, seed = 5,
+      nloo = 4, nclusters = 4, ndraws_pred = 8, nterms_max = 2, seed = 5,
       verbose = FALSE
     )))
   }
   mlvl_laplace_cumul_orig <- mlvl_laplace_cumul
   rec <- list()
   local_mocked_bindings(mlvl_laplace_cumul = function(formula, data, family,
-                                                      weights = NULL) {
-    fit <- mlvl_laplace_cumul_orig(formula, data, family, weights)
+                                                      weights = NULL,
+                                                      offset = NULL) {
+    fit <- mlvl_laplace_cumul_orig(formula, data, family, weights, offset)
     rec[[length(rec) + 1L]] <<- list(w = weights, fit = fit)
     fit
   })
@@ -534,9 +548,9 @@ test_that(paste(
   w_sums <- vapply(rec, function(r) sum(r$w), numeric(1))
   w_pert <- abs(w_sums - round(w_sums)) > 1e-6
   expect_true(any(w_pert))
-  expect_true(all(vapply(rec[w_pert], function(r) {
+  expect_all_true_tst(vapply(rec[w_pert], function(r) {
     inherits(r$fit, "projpred_mlvl_cumul") && r$fit$convergence == 0
-  }, logical(1))))
+  }, logical(1)))
   # The clmm() fits minimize the same objective:
   withr::local_options(projpred.mlvl_laplace = FALSE)
   cvvs_clmm <- run_cv()

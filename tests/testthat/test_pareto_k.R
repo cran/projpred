@@ -169,3 +169,40 @@ test_that(paste(
   expect_match(warns_sub, sprintf("are > %s.", round(thres_prj, 2)),
                fixed = TRUE)
 })
+
+test_that(paste(
+  "cv_varsel() with LOO filters the Pareto k warning of loo::loo(), also",
+  "under the calling handlers of the caller"
+), {
+  withr::local_seed(4412)
+  n <- 30
+  S <- 20
+  dat <- data.frame(x1 = rnorm(n))
+  dat$y <- 0.5 * dat$x1 + rnorm(n)
+  dat$y[1] <- 8
+  beta <- rbind(rnorm(S, 0, 0.2), rnorm(S, 0.5, 0.2))
+  # init_refmodel() warns about the default `cvrefbuilder`:
+  ref <- suppressWarnings(init_refmodel(
+    object = list(beta = beta), data = dat, formula = y ~ x1,
+    family = gaussian(), dis = rep(1, S),
+    ref_predfun = function(fit, newdata = NULL) {
+      nd <- if (is.null(newdata)) dat else newdata
+      cbind(1, nd$x1) %*% fit$beta
+    }
+  ))
+  warns <- character()
+  cvvs <- withCallingHandlers(
+    cv_varsel(ref, cv_method = "LOO", validate_search = FALSE,
+              nterms_max = 1, seed = 1, verbose = FALSE),
+    warning = function(w) {
+      warns <<- c(warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  expect_s3_class(cvvs, "vsel")
+  # loo::loo() warns about these k values of the reference model (projpred
+  # gives its own warning):
+  expect_true(any(loo::pareto_k_values(cvvs$loo_ref) > .ps_khat_threshold(S)))
+  expect_false(any(grepl("Some Pareto k diagnostic values are", warns,
+                         fixed = TRUE)))
+})

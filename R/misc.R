@@ -108,7 +108,11 @@ all_finite <- function(x) {
 # `draws_shift` holds `delta`. .select() passes it to get_p_clust(), which adds
 # it to the cluster means. Code that uses `eta`, `mu` or `mu_offs` of the
 # result in another way must add `draws_shift` first.
-perturb_refmodel <- function(refmodel, i, ll, lw_i, alpha, seed) {
+#
+# `eta_range` must be `range(refmodel$eta)`. loo_varsel() computes it once for
+# all folds, because the folds change only `wobs` of the reference model.
+perturb_refmodel <- function(refmodel, i, ll, lw_i, alpha, seed,
+                             eta_range = range(refmodel$eta)) {
   n <- ncol(ll)
   w <- perturb_weights(n, alpha, seed)
   w[i] <- 0
@@ -126,10 +130,12 @@ perturb_refmodel <- function(refmodel, i, ll, lw_i, alpha, seed) {
       all(refmodel$offset == 0)) {
     # Each shifted draw is between min(eta) + min(shift) and max(eta) +
     # max(shift), so it is finite if these two sums are. (The check can also
-    # reject finite shifted draws, but only for values near 1e308.)
+    # reject finite shifted draws, but only for values near 1e308.) The
+    # caller computes `eta_range` once for all folds, because the range of
+    # the N x S matrix `eta` takes much of the time of a fold:
     if (length(refmodel$eta) > 0 &&
-        !(is.finite(min(refmodel$eta) + min(shift)) &&
-          is.finite(max(refmodel$eta) + max(shift)))) {
+        !(is.finite(eta_range[1] + min(shift)) &&
+          is.finite(eta_range[2] + max(shift)))) {
       return(NULL)
     }
     refmodel$mu <- refmodel$eta
@@ -248,9 +254,9 @@ ref_eta_offs <- function(refmodel) {
   return(sum(delta_fpr * tpr) + sum(delta_fpr * delta_tpr) / 2)
 }
 
-# Bootstrap an arbitrary quantity `fun` that takes the sample `x` as the first
-# input. Other arguments of `fun` can be passed by `...`. Example:
-# `boostrap(x, mean)`.
+# Bootstrap an arbitrary quantity `fun` that takes the sample `x` as its only
+# input. `...` takes the other arguments of the callers (for example of
+# summary.vsel()), which `fun` does not use. Example: `bootstrap(x, mean)`.
 bootstrap <- function(x, fun = mean, B = 2000, seed = NA, ...) {
   if (exists(".Random.seed", envir = .GlobalEnv)) {
     rng_state_old <- get(".Random.seed", envir = .GlobalEnv)
@@ -268,7 +274,7 @@ bootstrap <- function(x, fun = mean, B = 2000, seed = NA, ...) {
   bsstat <- rep(NA, B)
   for (i in 1:B) {
     bsind <- sample(seq_x, replace = TRUE)
-    bsstat[i] <- fun(if (is_vector) x[bsind] else x[bsind, , drop = FALSE], ...)
+    bsstat[i] <- fun(if (is_vector) x[bsind] else x[bsind, , drop = FALSE])
   }
   return(bsstat)
 }
@@ -278,37 +284,43 @@ is_wholenumber <- function(x) {
   abs(x - round(x)) < .Machine$double.eps^0.5
 }
 
-validate_num_folds <- function(k, n) {
+validate_num_folds <- function(k, n, call = rlang::caller_env()) {
   if (!is.numeric(k) || length(k) != 1 || !is_wholenumber(k)) {
-    stop("Number of folds must be a single integer value.")
+    rlang::abort("Number of folds must be a single integer value.", call = call)
   }
   if (k < 2) {
-    stop("Number of folds must be at least 2.")
+    rlang::abort("Number of folds must be at least 2.", call = call)
   }
   if (k > n) {
-    stop("Number of folds cannot exceed n.")
+    rlang::abort("Number of folds cannot exceed n.", call = call)
   }
 }
 
 validate_vsel_object_stats <- function(object, stats, resp_oscale = TRUE,
-                                       custom_stats = list()) {
+                                       custom_stats = list(),
+                                       call = rlang::caller_env()) {
   if (!inherits(object, c("vsel"))) {
-    stop("The object is not a variable selection object. Run variable ",
-         "selection first")
+    rlang::abort(paste0(
+      "The object is not a variable selection object. Run variable ",
+      "selection first"
+    ), call = call)
   }
   if (!object$refmodel$family$for_latent && !resp_oscale) {
-    stop("`resp_oscale = FALSE` can only be used in case of the latent ",
-         "projection.")
+    rlang::abort(paste0(
+      "`resp_oscale = FALSE` can only be used in case of the latent ",
+      "projection."
+    ), call = call)
   }
   resp_oscale <- object$refmodel$family$for_latent && resp_oscale
 
   trad_stats <- builtin_stats()
   trad_stats_binom_only <- c("acc", "pctcorr", "auc")
-  augdat_stats <- c("elpd", "mlpd", "gmpd", "acc", "pctcorr")
+  logscore_stats <- c("elpd", "mlpd", "gmpd")
+  augdat_stats <- c(logscore_stats, "acc", "pctcorr")
   resp_oscale_stats_fac <- augdat_stats
 
   if (is.null(stats)) {
-    stop("Statistic specified as NULL.")
+    rlang::abort("Statistic specified as NULL.", call = call)
   }
   if (resp_oscale) {
     fam_ch <- object$refmodel$family$family_oscale
@@ -318,43 +330,65 @@ validate_vsel_object_stats <- function(object, stats, resp_oscale = TRUE,
   for (stat in stats) {
     if (stat %in% names(custom_stats)) {
       if (object$refmodel$family$for_augdat) {
-        stop("Currently, the augmented-data projection may not be combined ",
-             "with a custom performance statistic.")
+        rlang::abort(paste0(
+          "Currently, the augmented-data projection may not be combined ",
+          "with a custom performance statistic."
+        ), call = call)
       }
       if (resp_oscale && !is.null(object$refmodel$family$cats)) {
-        stop("Currently, the latent projection with `resp_oscale = TRUE` and ",
-             "a non-`NULL` element `family$cats` may not be combined with a ",
-             "custom performance statistic.")
+        rlang::abort(paste0(
+          "Currently, the latent projection with `resp_oscale = TRUE` and ",
+          "a non-`NULL` element `family$cats` may not be combined with a ",
+          "custom performance statistic."
+        ), call = call)
       }
     } else if (object$refmodel$family$for_augdat) {
       if (!stat %in% augdat_stats) {
-        stop("Currently, the augmented-data projection may not be combined ",
-             "with performance statistic `\"", stat, "\"`.")
+        rlang::abort(paste0(
+          "Currently, the augmented-data projection may not be combined ",
+          "with performance statistic `\"", stat, "\"`."
+        ), call = call)
       }
     } else if (resp_oscale && !is.null(object$refmodel$family$cats)) {
       if (!stat %in% resp_oscale_stats_fac) {
-        stop("Currently, the latent projection with `resp_oscale = TRUE` and ",
-             "a non-`NULL` element `family$cats` may not be combined with ",
-             "performance statistic `\"", stat, "\"`.")
+        rlang::abort(paste0(
+          "Currently, the latent projection with `resp_oscale = TRUE` and ",
+          "a non-`NULL` element `family$cats` may not be combined with ",
+          "performance statistic `\"", stat, "\"`."
+        ), call = call)
       }
     } else {
       if (!stat %in% trad_stats) {
-        stop(sprintf("Statistic '%s' not recognized.", stat))
+        rlang::abort(
+          sprintf("Statistic '%s' not recognized.", stat),
+          call = call
+        )
+      }
+      if (resp_oscale && identical(fam_ch, "cox") &&
+          !stat %in% logscore_stats) {
+        rlang::abort(paste0(
+          "The performance statistic `\"", stat, "\"` is not available ",
+          "for the latent projection with `resp_oscale = TRUE` and a ",
+          "reference model of family `cox`. Use `\"elpd\"`, `\"mlpd\"`, ",
+          "`\"gmpd\"`, or a custom performance statistic."
+        ), call = call)
       }
       if (stat %in% trad_stats_binom_only && fam_ch != "binomial") {
-        stop("In case of (i) the traditional projection or (ii) the latent ",
-             "projection with `resp_oscale = TRUE` and a `NULL` element ",
-             "`family$cats`, the performance statistic `\"", stat, "\"` is ",
-             "available only for the binomial family. This also explains why ",
-             "performance statistic `\"", stat, "\"` is not available in case ",
-             "of the latent projection with `resp_oscale = FALSE` (because a ",
-             "latent Gaussian distribution is used there).")
+        rlang::abort(paste0(
+          "In case of (i) the traditional projection or (ii) the latent ",
+          "projection with `resp_oscale = TRUE` and a `NULL` element ",
+          "`family$cats`, the performance statistic `\"", stat, "\"` is ",
+          "available only for the binomial family. This also explains why ",
+          "performance statistic `\"", stat, "\"` is not available in case ",
+          "of the latent projection with `resp_oscale = FALSE` (because a ",
+          "latent Gaussian distribution is used there)."
+        ), call = call)
       }
     }
     if (object$refmodel$family$for_latent &&
         !is.null(attr(object$refmodel$family$latent_ll_oscale, "cens_var")) &&
         resp_oscale &&
-        !stat %in% c("elpd", "mlpd", "gmpd")) {
+        !stat %in% logscore_stats) {
       warning("Performance statistic `\"", stat, "\"` does not take ",
               "censoring into account.")
     }
@@ -362,21 +396,30 @@ validate_vsel_object_stats <- function(object, stats, resp_oscale = TRUE,
   return(invisible(TRUE))
 }
 
-validate_baseline <- function(vsel_obj, baseline, deltas) {
+validate_baseline <- function(vsel_obj, baseline, deltas,
+                              call = rlang::caller_env()) {
   stopifnot(!is.null(baseline))
   if (!(baseline %in% c("ref", "best"))) {
-    stop("Argument 'baseline' must be either 'ref' or 'best'.")
+    rlang::abort(
+      "Argument 'baseline' must be either 'ref' or 'best'.",
+      call = call
+    )
   }
   if (baseline == "ref" && (identical(deltas, "mixed") || isTRUE(deltas)) &&
       inherits(vsel_obj$refmodel, "datafit")) {
     # no reference model (or the results missing for some other reason),
     # so cannot compute differences (or ratios) vs. the reference model
-    stop("Cannot use `deltas = TRUE` (or `deltas = \"mixed\"`) and ",
-         "`baseline = \"ref\"` when there is no reference model.")
+    rlang::abort(paste0(
+      "Cannot use `deltas = TRUE` (or `deltas = \"mixed\"`) and ",
+      "`baseline = \"ref\"` when there is no reference model."
+    ), call = call)
   }
   if (baseline == "best" && vsel_obj$cv_method == "LOO" &&
       isTRUE(vsel_obj$nloo < vsel_obj$refmodel$nobs)) {
-    stop("Cannot use `baseline = \"best\"` in case of subsampled LOO-CV.")
+    rlang::abort(
+      "Cannot use `baseline = \"best\"` in case of subsampled LOO-CV.",
+      call = call
+    )
   }
   return(baseline)
 }
@@ -388,7 +431,7 @@ validate_baseline <- function(vsel_obj, baseline, deltas) {
 #     in which case it is replaced by a vector of ones). For a binomial family,
 #     if `is.factor(y)`, `y` is transformed into a zero-one vector (i.e., with
 #     values in the set {0, 1}).
-get_standard_y <- function(y, weights, fam) {
+get_standard_y <- function(y, weights, fam, call = rlang::caller_env()) {
   if (NCOL(y) == 1) {
     if (length(weights) > 0) {
       weights <- unname(weights)
@@ -398,23 +441,35 @@ get_standard_y <- function(y, weights, fam) {
     if (fam$family == "binomial") {
       if (is.factor(y) && !fam$for_augdat) {
         if (nlevels(y) > 2) {
-          stop("y cannot contain more than two classes if specified as factor.")
+          rlang::abort(
+            "y cannot contain more than two classes if specified as factor.",
+            call = call
+          )
         }
         y <- as.vector(y, mode = "integer") - 1L # zero-one vector
       }
     } else {
       if (is.factor(y) && !fam$for_augdat && !fam$for_latent) {
-        stop("y cannot be a factor for models other than the binomial model.")
+        rlang::abort(
+          "y cannot be a factor for models other than the binomial model.",
+          call = call
+        )
       }
     }
   } else if (NCOL(y) == 2) {
     if (fam$family != "binomial") {
-      stop("For non-binomial families, a two-column response is not allowed.")
+      rlang::abort(
+        "For non-binomial families, a two-column response is not allowed.",
+        call = call
+      )
     }
     weights <- unname(y[, 1] + y[, 2])
     y <- unname(y[, 1])
   } else {
-    stop("The response is not allowed to have more than two columns.")
+    rlang::abort(
+      "The response is not allowed to have more than two columns.",
+      call = call
+    )
   }
   return(nlist(y, weights))
 }
@@ -449,6 +504,11 @@ get_standard_y <- function(y, weights, fam) {
 #   * `dis`: A vector of length \eqn{S_{\mathrm{prj}}}{S_prj} containing the
 #   reference model's dispersion parameter value for each draw/cluster (NA for
 #   those families that do not have a dispersion parameter).
+#   * `cl_eta_var`: The weighted variances of `mu_offs` across the draws within
+#   each cluster: an \eqn{N \times S_{\mathrm{prj}}}{N x S_prj} matrix, or `0`
+#   if each cluster has one draw. `NULL` if they are not needed (only the
+#   latent projection with `latent_lost = "draws"` uses them, see
+#   latent_lost_sd()).
 #   * `wdraws_prj`: A vector of length \eqn{S_{\mathrm{prj}}}{S_prj} containing
 #   the weights for the projected draws/clusters.
 #   * `const_wdraws_prj`: A single logical value indicating whether all
@@ -525,6 +585,7 @@ get_refdist <- function(refmodel, ndraws = NULL, nclusters = NULL,
                       ndiscrete = attr(refmodel$mu, "ndiscrete"),
                       class = oldClass(refmodel$mu)),
       dis = refmodel$dis[s_ind],
+      cl_eta_var = 0,
       wdraws_prj = rep(1 / ndraws, ndraws),
       const_wdraws_prj = TRUE,
       nprjdraws = ndraws,
@@ -532,9 +593,13 @@ get_refdist <- function(refmodel, ndraws = NULL, nclusters = NULL,
       wdraws_orig = rep(1, S),
       clust_used = FALSE
     )
+    if (identical(refmodel$family$family, "negbinomial")) {
+      # Cache of nb_pref_gsum():
+      p_ref$nb_cache <- new.env(parent = emptyenv())
+    }
   }
 
-  return(p_ref)
+  return(mo_add_cache(p_ref, refmodel))
 }
 
 # Returns the draws (columns) of `eta` as an S x r matrix of coordinates in an
@@ -726,6 +791,7 @@ get_p_clust <- function(family, eta, mu, mu_offs, dis, nclusters = 10,
     centers <- scale_draws(mu)
     centers_offs <- scale_draws(mu_offs)
     dis_agg <- unname(as.numeric(dis[idx]) * ws)
+    cl_eta_var <- 0
     if (use_mix) {
       # The variance across one draw is 0 (NaN for a non-finite `mu_offs`, as
       # in rowvar_wdraws()):
@@ -741,6 +807,7 @@ get_p_clust <- function(family, eta, mu, mu_offs, dis, nclusters = 10,
         }
       }
       predvar <- family$predvar_mix(as.numeric(dis[idx])^2, mu_var, nobs)
+      cl_eta_var <- mu_var
     }
   } else {
     # Several draws in a cluster: weighted moments of the draws in compiled
@@ -766,6 +833,7 @@ get_p_clust <- function(family, eta, mu, mu_offs, dis, nclusters = 10,
     centers <- mom$mu * (1 - eps)
     centers_offs <- mom$mu_offs * (1 - eps)
     dis_agg <- mom$dis * (1 - eps)
+    cl_eta_var <- if (need_var) mom$var_offs
     if (use_mix) {
       predvar <- family$predvar_mix(mom$dis2, mom$var_offs, nobs)
     }
@@ -778,6 +846,9 @@ get_p_clust <- function(family, eta, mu, mu_offs, dis, nclusters = 10,
   if (!use_mix) {
     predvar <- matrix(nrow = nobs, ncol = nclusters)
     ind_loop <- seq_len(nclusters)
+    cl_eta_var <- if (isTRUE(family$for_latent)) {
+      matrix(nrow = nobs, ncol = nclusters)
+    }
   }
   for (j in ind_loop) {
     ind <- ind_by_cl[[j]]
@@ -787,6 +858,9 @@ get_p_clust <- function(family, eta, mu, mu_offs, dis, nclusters = 10,
     # Predictive variance for the j-th cluster:
     predvar[, j] <- family$predvar(mu_offs[, ind, drop = FALSE], dis[ind],
                                    ws_j)
+    if (is.matrix(cl_eta_var)) {
+      cl_eta_var[, j] <- rowvar_wdraws(mu_offs[, ind, drop = FALSE], ws_j)
+    }
     if (is.finite(wcluster_in[j]) && wcluster_in[j] != 0) {
       next
     }
@@ -798,10 +872,41 @@ get_p_clust <- function(family, eta, mu, mu_offs, dis, nclusters = 10,
     dis_agg[j] <- crossprod(dis[ind], ws_j)
   }
   predvar <- unname(predvar)
+  if (latent_lost_mode(family) != "draws") {
+    # (only latent_lost_sd() with "draws" needs these variances)
+    cl_eta_var <- NULL
+  }
   wcluster <- wcluster / sum(wcluster)
+  # Negative binomial: the draws of the clusters with several draws, for the
+  # mixture of their NB distributions (see nb_pref_gsum()), and a cache:
+  nb_mix <- NULL
+  nb_cache <- NULL
+  if (identical(family$family, "negbinomial")) {
+    nb_cache <- new.env(parent = emptyenv())
+    if (any(lengths(ind_by_cl) > 1L)) {
+      # Without a class, no copy of the draws is made:
+      mu_mix <- mu_offs
+      if (is.object(mu_mix)) {
+        mu_mix <- unclass(mu_mix)
+        attributes(mu_mix) <- list(dim = dim(mu_mix))
+      }
+      if (!is.null(draws_shift)) {
+        mu_mix <- mu_mix + draws_shift
+      }
+      v_mix <- lapply(ind_by_cl, function(ind) {
+        v <- wdraws_in[ind] / sum(wdraws_in[ind])
+        if (!all(is.finite(v))) {
+          v <- rep(1 / length(ind), length(ind))
+        }
+        v
+      })
+      nb_mix <- list(mu = mu_mix, dis = as.numeric(dis),
+                     ind = unname(ind_by_cl), v = unname(v_mix))
+    }
+  }
 
   # combine the results
-  return(list(
+  p_ref <- list(
     mu = structure(unname(centers),
                    ndiscrete = attr(mu, "ndiscrete"),
                    class = oldClass(mu)),
@@ -812,13 +917,19 @@ get_p_clust <- function(family, eta, mu, mu_offs, dis, nclusters = 10,
                     ndiscrete = attr(mu, "ndiscrete"),
                     class = oldClass(mu)),
     dis = dis_agg,
+    cl_eta_var = cl_eta_var,
     wdraws_prj = wcluster,
     const_wdraws_prj = length(unique(wcluster)) == 1,
     nprjdraws = nclusters,
     cl = cl,
     wdraws_orig = wdraws,
     clust_used = clust_used_forced %||% TRUE
-  ))
+  )
+  if (!is.null(nb_cache)) {
+    p_ref$nb_mix <- nb_mix
+    p_ref$nb_cache <- nb_cache
+  }
+  return(p_ref)
 }
 
 # Stops if all projected draws (or clusters) have weight 0. In PSIS-LOO CV,
@@ -908,7 +1019,7 @@ do_call <- function(what, args, pkg = NULL) {
   call <- ""
   if (length(args)) {
     if (!is.list(args)) {
-      stop2("'args' must be a list.")
+      rlang::abort("'args' must be a list.")
     }
     fun_args <- names(args)
     if (is.null(fun_args)) {
@@ -944,18 +1055,81 @@ eval2 <- function(expr, envir = parent.frame(), ...) {
 }
 
 # coerce `x` to a single character string
-as_one_character <- function(x, allow_na = FALSE) {
+as_one_character <- function(x, allow_na = FALSE,
+                             call = rlang::caller_env()) {
   s <- substitute(x)
   x <- as.character(x)
   if (length(x) != 1L || anyNA(x) && !allow_na) {
     s <- deparse_combine(s, max_char = 100L)
-    stop2("Cannot coerce '", s, "' to a single character value.")
+    rlang::abort(paste0("Cannot coerce '", s,
+                        "' to a single character value."), call = call)
   }
   x
 }
 
-stop2 <- function(...) {
-  stop(..., call. = FALSE)
+# Evaluates `expr`, in which projpred calls the exported function(s) `from`
+# (names without a namespace, also of S3 methods). An error of rlang::abort()
+# whose call is a call of `from` (for example `projpred::get_refmodel()`), or
+# an error of abort_no_call(), is given again with the call of the frame
+# `call`, so that errors about user input name the function that the user
+# called. The new error keeps the classes and the message parts of the old
+# one.
+with_error_call <- function(expr, from = character(),
+                            call = rlang::caller_env()) {
+  force(call)
+  withCallingHandlers(expr, rlang_error = function(e) {
+    relabel <- if (is.call(e$call)) {
+      isTRUE(rlang::call_name(e$call) %in% from)
+    } else {
+      is.null(e$call) && inherits(e, "projpred_no_call")
+    }
+    if (relabel) {
+      rlang::abort(
+        e$message,
+        class = setdiff(class(e), c("rlang_error", "error", "condition")),
+        call = call, body = e$body, footer = e$footer, parent = e$parent
+      )
+    }
+  })
+}
+
+# An error about user input in a function that cannot know the function that
+# the user called (for example a function of the reference model object or a
+# submodel fitter). The error has no call; with_error_call() in the exported
+# function gives it the call of that function. with_error_call() relabels only
+# errors with the class `projpred_no_call`, so that foreign errors without a
+# call (for example from a user-supplied function) keep their form.
+abort_no_call <- function(message) {
+  rlang::abort(message, class = "projpred_no_call", call = NULL)
+}
+
+# The frame of the innermost call of get_refmodel() (also with a namespace, as
+# `projpred::get_refmodel()`) on the call stack, or `NULL`.
+get_refmodel_frame <- function() {
+  calls <- sys.calls()
+  for (i in rev(seq_along(calls))) {
+    nm <- tryCatch(rlang::call_name(calls[[i]]), error = function(e) NULL)
+    if (identical(nm, "get_refmodel")) {
+      return(sys.frame(i))
+    }
+  }
+  return(NULL)
+}
+
+# The message of an error for the argument `arg` whose value `x` is not one
+# of the strings `values`.
+msg_not_one_of <- function(arg, values, x) {
+  vals <- paste0("\"", values, "\"")
+  if (length(vals) > 1) {
+    vals <- paste(paste(vals[-length(vals)], collapse = ", "), "or",
+                  vals[length(vals)])
+  }
+  x_txt <- if (is.character(x) && length(x) == 1 && !is.na(x)) {
+    paste0("\"", x, "\"")
+  } else {
+    deparse_combine(x, max_char = 100L)
+  }
+  return(paste0("`", arg, "` must be one of ", vals, ", not ", x_txt, "."))
 }
 
 # combine deparse lines into one string
@@ -1045,8 +1219,30 @@ throw_err <- function(e) {
   stop(e)
 }
 
+# Pastes the arguments in `...` and wraps the result to lines that fit the
+# console width (stop(), warning() and message() do not wrap). Each code span
+# (text in backticks) stays on one line, so the backticks must be balanced.
+# `first_offset` is the number of characters that R prints before the first
+# line, for example `nchar("! ")` for rlang::abort().
+wrap_msg <- function(..., first_offset = 0L) {
+  msg <- paste0(...)
+  nbsp <- "\u00a0"
+  spans <- gregexpr("`[^`]*`", msg)
+  regmatches(msg, spans) <- lapply(regmatches(msg, spans), gsub,
+                                   pattern = " ", replacement = nbsp,
+                                   fixed = TRUE)
+  msg <- strwrap(msg, initial = strrep(" ", first_offset))
+  msg[1] <- substring(msg[1], first_offset + 1L)
+  return(gsub(nbsp, " ", paste(msg, collapse = "\n"), fixed = TRUE))
+}
+
 # A wrapper for capture.output() with `type = "message"`, but throwing error
 # messages appropriately (i.e., only messages and warnings are captured).
+# Messages and warnings are taken by calling handlers, which run before the
+# handlers of the caller and of a future worker, and are written to the message
+# stream in the format of `options(warn = 1)`. So the result is the same in the
+# main R session and on a parallel worker. Text that is written directly to the
+# message stream is captured as well.
 # Note: This function should only be used to filter out messages or warnings
 # (not to make downstream code dependent on catched messages or warnings), see
 # <https://github.com/stan-dev/loo/issues/227#issuecomment-1663499985>.
@@ -1055,8 +1251,31 @@ capt_mssgs_warns <- function(expr) {
     warn_orig <- options(warn = 1)
     on.exit(options(warn_orig))
   }
-  mssgs_warns_capt <- utils::capture.output(tryCatch(expr, error = throw_err),
-                                            type = "message")
+  mssgs_warns_capt <- utils::capture.output(
+    withCallingHandlers(
+      tryCatch(expr, error = throw_err),
+      warning = function(w) {
+        # With `warn >= 2` (the warning becomes an error) or without a muffle
+        # restart, R handles the warning as usual:
+        if (getOption("warn") >= 2 || is.null(findRestart("muffleWarning"))) {
+          return()
+        }
+        # With `warn < 0`, R ignores warnings:
+        if (getOption("warn") >= 0) {
+          cat(format_warn_capt(w), file = stderr(), sep = "\n")
+        }
+        invokeRestart("muffleWarning")
+      },
+      message = function(m) {
+        if (is.null(findRestart("muffleMessage"))) {
+          return()
+        }
+        cat(conditionMessage(m), file = stderr(), sep = "")
+        invokeRestart("muffleMessage")
+      }
+    ),
+    type = "message"
+  )
   if (identical(Sys.getenv("RSTUDIO"), "1")) {
     # Some RStudio versions (observed in RStudio 2025.05.0+496) add special
     # characters/symbols, so remove them:
@@ -1064,6 +1283,37 @@ capt_mssgs_warns <- function(expr) {
   }
   mssgs_warns_capt <- setdiff(mssgs_warns_capt, "")
   return(mssgs_warns_capt)
+}
+
+# The text that R writes to the message stream for warning `w` with
+# `options(warn = 1)`, as in R's C function vwarningcall_dflt() (without the
+# truncation at `warning.length` and without the line of `showWarnCalls`). The
+# header is not translated, so that the header patterns of the filters of the
+# captured lines match in all languages:
+format_warn_capt <- function(w) {
+  msg <- conditionMessage(w)
+  call <- conditionCall(w)
+  if (is.null(call)) {
+    return(paste("Warning:", msg))
+  }
+  dcall <- deparse(call, nlines = 1L)[1L]
+  head <- sprintf("Warning in %s :", dcall)
+  wd <- nchar(dcall, type = "width", allowNA = TRUE) +
+    nchar(msg, type = "width", allowNA = TRUE)
+  if (!is.na(wd) && 18 + wd <= 75) {
+    return(paste(head, msg))
+  }
+  return(paste0(head, "\n  ", msg))
+}
+
+# Removes the header lines of the captured warnings whose message is on the
+# next line (see format_warn_capt()). The call in the header can contain `:`
+# (for example `pkg::fun()` or `1:n`). A one-line warning has " : " before its
+# message, so it is kept, also if the message ends in " :". A header whose call
+# contains " : " (for example in a string) is kept too:
+rm_warn_headers <- function(mssgs_warns_capt) {
+  return(grep("Warning in (?:(?! : ).)* :$", mssgs_warns_capt, value = TRUE,
+              invert = TRUE, perl = TRUE))
 }
 
 # Cache of the parts of a projection that depend only on the reference model and
@@ -1093,13 +1343,15 @@ proj_cache$stores <- list()
 proj_cache$bytes <- 0
 proj_cache$limit <- 512 * 2^20
 
-proj_cache_enter <- function() {
+proj_cache_enter <- function(call = rlang::caller_env()) {
   if (proj_cache$depth == 0L && getOption("projpred.proj_cache", TRUE)) {
     limit_mb <- getOption("projpred.proj_cache_mb", 512)
     if (!is.numeric(limit_mb) || length(limit_mb) != 1 || is.na(limit_mb) ||
         limit_mb < 0) {
-      stop("Global option `projpred.proj_cache_mb` has to be a single ",
-           "non-negative number.")
+      rlang::abort(paste0(
+        "Global option `projpred.proj_cache_mb` has to be a single ",
+        "non-negative number."
+      ), call = call)
     }
     proj_cache$limit <- limit_mb * 2^20
   }
@@ -1511,7 +1763,8 @@ par_backend <- function(warn_once = FALSE) {
 # a backend (`.backend = NULL`), the elements run as one task in this R
 # session, which gives the same results as the workers.
 #
-# The workers get the global options of projpred, except those of the
+# The workers get the global options of projpred (an unset
+# `projpred.mo_monotone` as `NA`), except those of the
 # parallelization (so the workers run their loops sequentially), the global
 # options `contrasts` and `na.action`, which the submodel fits use, and the
 # objects of the global environment that the tasks need (see par_globals()).
@@ -1528,9 +1781,16 @@ par_lapply <- function(.X, .FUN, ..., .backend, .rng = FALSE,
   opts <- options()
   opts <- opts[grepl("^projpred\\.", names(opts)) |
                  names(opts) %in% c("contrasts", "na.action")]
-  opts_prll <- c("projpred.parallel_proj_trigger", "projpred.prll_prj_trigger",
-                 "projpred.parallel_cv", "projpred.prll_cv")
+  opts_prll <- c("projpred.parallel_proj_trigger", "projpred.parallel_cv")
   opts[opts_prll] <- list(NULL)
+  # If projpred.mo_monotone is not set, send its default `NA` (see
+  # mo_monotone_opt()), so that a worker does not use the value of its own R
+  # session:
+  if (is.null(opts[["projpred.mo_monotone"]])) {
+    opts["projpred.mo_monotone"] <- list(NA)
+  }
+  # (`projpred.par_worker` is internal: only the futures below get it.)
+  opts["projpred.par_worker"] <- list(NULL)
   seeds <- if (.rng) par_rng_streams(n)
   task <- list(fun = .FUN, args = list(...), opts = opts)
   if (is.null(.backend)) {
@@ -1538,6 +1798,9 @@ par_lapply <- function(.X, .FUN, ..., .backend, .rng = FALSE,
     return(par_chunk(list(xs = .X, seeds = seeds), task))
   }
   task$globs <- par_globals(list(.FUN, list(...), .X))
+  # The workers signal the fallbacks of the monotonic projection for the
+  # record of this R session (see mo_smooth_fallback()):
+  task$opts["projpred.par_worker"] <- list(TRUE)
   par_check_workers()
   n_chunks <- as.integer(max(1, min(
     n, future::nbrOfWorkers() *
@@ -1565,7 +1828,13 @@ par_lapply <- function(.X, .FUN, ..., .backend, .rng = FALSE,
       seed = NULL, envir = baseenv()
     )))
   }
-  res <- future::value(futs)
+  # future relays the conditions of the workers here. The fallbacks of the
+  # monotonic projection (see mo_smooth_fallback()) go into the record of
+  # this R session:
+  res <- withCallingHandlers(
+    future::value(futs),
+    projpred_mo_fallback = function(cond) mo_fallback_record(cond$rhs)
+  )
   done <- TRUE
   return(do.call(c, unname(res)))
 }
@@ -1801,65 +2070,49 @@ sqrt_cut0 <- function(x, neg_to_zero = FALSE, stat = NULL) {
   return(sqrt(x))
 }
 
-verbose_from_deprecated_options <- function(verbose, with_cv = FALSE,
-                                            proj_only = FALSE) {
-  if (!is.logical(verbose) || !is.null(getOption("projpred.verbose"))) {
-    return(verbose)
+# Warns about each global option that was renamed or replaced in projpred 2.9.0
+# and is set. These options have no effect any more.
+warn_old_options <- function() {
+  opts_new <- c(
+    projpred.prll_cv = "global option `projpred.parallel_cv`",
+    projpred.warn_prj_drawwise = "global option `projpred.warn_proj_drawwise`",
+    projpred.check_conv = "global option `projpred.check_convergence`",
+    projpred.prll_prj_trigger =
+      "global option `projpred.parallel_proj_trigger`",
+    projpred.extra_verbose = "argument `verbose`",
+    projpred.verbose_project = "argument `verbose`"
+  )
+  for (opt in names(opts_new)) {
+    if (!is.null(getOption(opt))) {
+      warning("Global option `", opt, "` has no effect. Use ", opts_new[[opt]],
+              " instead.", call. = FALSE)
+    }
   }
-  if (!is.null(getOption("projpred.extra_verbose")) &&
-      !is.null(getOption("projpred.verbose_project"))) {
-    warning(
-      "Global options `projpred.extra_verbose` and `projpred.verbose_project` ",
-      "are deprecated. Please use argument ",
-      "`verbose` instead. This argument can also be controlled via a ",
-      "corresponding global option. Now trying to find an appropriate value ",
-      "for argument `verbose`."
-    )
-    verbose <- as.logical(verbose) * (
-      proj_only * 2L +
-        (!proj_only) * (
-          (getOption("projpred.extra_verbose") ||
-             getOption("projpred.verbose_project")) *
-            (1L + with_cv + getOption("projpred.verbose_project")) +
-            1L
-        )
-    )
-  } else {
-    verbose <- verbose_from_deprecated_option(
-      verbose,
-      with_cv = with_cv,
-      proj_only = proj_only,
-      nm_option = "projpred.extra_verbose"
-    )
-    verbose <- verbose_from_deprecated_option(
-      verbose,
-      with_cv = with_cv,
-      proj_only = proj_only,
-      nm_option = "projpred.verbose_project"
-    )
-  }
-  return(verbose)
+  return(invisible(NULL))
 }
 
-verbose_from_deprecated_option <- function(verbose, with_cv = FALSE,
-                                           proj_only = FALSE, nm_option) {
-  if (!is.null(getOption(nm_option))) {
-    warning(
-      "Global option `", nm_option, "` is deprecated. Please use argument ",
-      "`verbose` instead. This argument can also be controlled via a ",
-      "corresponding global option. Now trying to find an appropriate value ",
-      "for argument `verbose`."
-    )
-    verbose <- as.logical(verbose) * (
-      proj_only * 2L +
-        (!proj_only) * (
-          getOption(nm_option) *
-            (1L + with_cv + identical(nm_option, "projpred.verbose_project")) +
-            1L
-        )
-    )
+# Stops if the `...` of function `fun` (a string) contain an argument that was
+# removed. `args_new` gives the replacement of each removed argument. As R did it
+# for the removed argument, a unique prefix matches, too.
+stop_defunct_args <- function(fun, args_new, ...,
+                              call = rlang::caller_env()) {
+  nms <- ...names()
+  nms <- nms[!is.na(nms) & nzchar(nms)]
+  used <- names(args_new)[pmatch(nms, names(args_new), duplicates.ok = TRUE)]
+  used <- used[!is.na(used)]
+  if (length(used) > 0) {
+    rlang::abort(paste0("Argument `", used[1], "` of ", fun, " was removed. ",
+                        "Use ", args_new[[used[1]]], " instead."), call = call)
   }
-  return(verbose)
+  return(invisible(NULL))
+}
+
+# The removed arguments of varsel() and cv_varsel() for the L1 search, with
+# their replacements (for stop_defunct_args()).
+args_search_control <- function() {
+  nms <- c("lambda_min_ratio", "nlambda", "thresh")
+  return(setNames(paste0("element `", nms, "` of argument `search_control`"),
+                  nms))
 }
 
 # The contrast matrices of the factor columns `vars` of `data` that have a
@@ -1933,4 +2186,127 @@ re_contrasts <- function(data, random) {
     !is.factor(x) || all(tabulate(x, nbins = nlevels(x)) > 0)
   }, intersect(unique(vars), names(data)))
   return(contrasts_from_data(data, vars = vars))
+}
+
+# Warns about the arguments in `...` that function `fun` (a string such as
+# "ranking()") does not use. `fun_args` are the names of the arguments of `fun`.
+# With `strict = TRUE`, `fun` ignores all arguments in `...` except those in
+# `allowed`. With `strict = FALSE`, only a name close to one of `fun_args` (a
+# misspelled argument) gives the warning, because `fun` can pass `...` to other
+# functions (for example the submodel fitters). With `passes = FALSE`, the
+# warning says that `fun` ignores the argument, not that it passes it on.
+warn_unused_dots <- function(fun, fun_args, ..., allowed = character(),
+                             strict = TRUE, passes = !strict) {
+  n_dots <- ...length()
+  if (n_dots == 0) {
+    return(invisible(NULL))
+  }
+  nms <- ...names() %||% rep("", n_dots)
+  nms[is.na(nms)] <- ""
+  warn_unused_nms(fun, if (strict) c(fun_args, allowed) else fun_args,
+                  nms[!nms %in% allowed], strict = strict, passes = passes)
+}
+
+# The part of warn_unused_dots() after the names `nms` of the unused arguments
+# are known (`""` for an unnamed argument). `fun_args` are the names for the
+# hints.
+warn_unused_nms <- function(fun, fun_args, nms, strict = TRUE,
+                            passes = !strict) {
+  hints <- vapply(nms, close_arg, character(1),
+                  fun_args = setdiff(fun_args, "..."), USE.NAMES = FALSE)
+  if (!strict) {
+    nms <- nms[!is.na(hints)]
+    hints <- hints[!is.na(hints)]
+  }
+  if (length(nms) == 0) {
+    return(invisible(NULL))
+  }
+  txt <- ifelse(nzchar(nms), paste0("`", nms, "`"), "an unnamed argument")
+  txt <- paste0(txt, ifelse(is.na(hints), "",
+                            paste0(" (did you mean `", hints, "`?)")))
+  several <- length(nms) > 1
+  if (passes) {
+    it <- if (several) "them" else "it"
+    warning(paste(txt, collapse = ", "), " ",
+            if (several) "are not arguments" else "is not an argument",
+            " of ", fun, ". ", fun, " passes ", it, " to other functions, ",
+            "which can ignore ", it, ".", call. = FALSE)
+  } else {
+    warning(fun, " ignores ", if (several) "these arguments: ",
+            paste(txt, collapse = ", "), ".", call. = FALSE)
+  }
+  return(invisible(NULL))
+}
+
+# The arguments `dots` (a list) of varsel(), cv_varsel() or project() without
+# the arguments of init_refmodel(), after get_refmodel() has used them. Otherwise
+# they reach the submodel fitters, where `formula` and `data` collide with the
+# arguments of the fitters. Only exact names are removed, not prefixes.
+dots_after_refmodel <- function(dots) {
+  nms <- names(dots) %||% rep("", length(dots))
+  args_ref <- setdiff(names(formals(init_refmodel)), c("object", "..."))
+  return(dots[!nms %in% args_ref])
+}
+
+# warn_unused_dots() for proj_linpred() and proj_predict(): for an `object`
+# with projections, these ignore `...`; otherwise, they pass `...` to project().
+warn_unused_dots_pred <- function(fun, fun_args, object, ...) {
+  is_prj <- inherits(object, "projection") || is_proj_list(object)
+  warn_unused_dots(fun, fun_args, ...,
+                   allowed = if (!is_prj) names(formals(project)),
+                   strict = is_prj)
+}
+
+# Splits the arguments `dots` (a list) of function `fun` (a string) between the
+# functions that `fun` calls. `arg_sets` is a named list with the argument names
+# of each of these functions. The names in `dots` are matched to these argument
+# names as R does it (exact or unique prefix). Unnamed arguments go to the first
+# function, which matches them by position. Warns about the named arguments
+# that match no argument name. Returns a list with an element of `dots`
+# arguments (with the full names) for each element of `arg_sets`.
+split_dots <- function(fun, dots, arg_sets) {
+  args_all <- unlist(arg_sets, use.names = FALSE)
+  stopifnot(!anyDuplicated(args_all))
+  nms <- names(dots) %||% rep("", length(dots))
+  is_unnamed <- !nzchar(nms)
+  nms_full <- args_all[pmatch(nms, args_all, duplicates.ok = TRUE)]
+  is_unused <- is.na(nms_full) & !is_unnamed
+  warn_unused_nms(fun, args_all, nms[is_unused])
+  dots <- setNames(dots, ifelse(is.na(nms_full), nms, nms_full))
+  return(setNames(lapply(seq_along(arg_sets), function(i) {
+    dots[(!is.na(nms_full) & nms_full %in% arg_sets[[i]]) |
+           (i == 1 & is_unnamed)]
+  }), names(arg_sets)))
+}
+
+# The argument of `fun_args` that is closest to the (misspelled) argument name
+# `nm`, or `NA` if no argument is close. R matches the prefix of an argument
+# name already, so this uses the edit distance (without case; a swap of two
+# adjacent letters counts as 1). An argument name with fewer than 3 characters
+# (such as `K`) is close only if it differs in the case.
+close_arg <- function(nm, fun_args) {
+  if (!nzchar(nm) || length(fun_args) == 0) {
+    return(NA_character_)
+  }
+  nm <- tolower(nm)
+  args_low <- tolower(fun_args)
+  dists <- drop(utils::adist(nm, args_low))
+  is_swap <- vapply(args_low, function(arg) {
+    if (nchar(arg) != nchar(nm)) {
+      return(FALSE)
+    }
+    a <- strsplit(nm, "")[[1]]
+    b <- strsplit(arg, "")[[1]]
+    d <- which(a != b)
+    length(d) == 2 && d[2] == d[1] + 1 && a[d[1]] == b[d[2]] &&
+      a[d[2]] == b[d[1]]
+  }, logical(1), USE.NAMES = FALSE)
+  dists[is_swap] <- 1
+  dist_max <- ifelse(nchar(fun_args) < 3L, 0L,
+                     pmin(2L, pmax(1L, nchar(fun_args) %/% 5L)))
+  is_close <- dists <= dist_max
+  if (!any(is_close)) {
+    return(NA_character_)
+  }
+  return(fun_args[is_close][which.min(dists[is_close])])
 }

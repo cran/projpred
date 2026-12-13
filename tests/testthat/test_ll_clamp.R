@@ -1,5 +1,3 @@
-context("log-likelihood where the inverse link clamps the mean")
-
 test_that("binomial ll_fun() with `eta` is exact where linkinv() clamps", {
   fam <- extend_family(binomial())
   eta <- cbind(c(-450, -40, -31, -30), c(450, 40, 31, 30), c(-5, 0, 5, 20),
@@ -133,6 +131,7 @@ test_that("Poisson ll_fun() with `eta` is exact where linkinv() clamps", {
 })
 
 test_that("reference model lppd is exact for a large |eta| (predict, CV)", {
+  skip_on_cran()
   for (fam in list(binomial(), poisson())) for (offset in c(FALSE, TRUE)) {
     info <- paste(fam$family, "offset:", offset)
     # The exact log-likelihood (N x S) of the draws of `refm`:

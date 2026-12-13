@@ -1,5 +1,3 @@
-context("score-screened forward search (argument `search_screen`)")
-
 # A binomial or Poisson reference model with simulated draws of the
 # coefficients (no model fit is necessary): the draws are the maximum
 # likelihood estimate plus N(0, 0.1^2) noise, so they are not a posterior.
@@ -145,6 +143,7 @@ test_that(paste(
   "`search_screen` at least the number of candidates gives the plain forward",
   "search result through the screened search"
 ), {
+  skip_on_cran()
   cases <- list(bernoulli = refm_screen(binomial()),
                 binomial_trials = refm_screen(binomial(), trials = 4),
                 poisson = refm_screen(poisson()))
@@ -152,7 +151,7 @@ test_that(paste(
     vs <- expect_screen_equal_forward(cases[[nm]], 20, info = nm)
     expect_identical(vs$args_search$search_screen, 20L, info = nm)
   }
-  expect_true(all(cases$binomial_trials$wobs == 4))
+  expect_all_true_tst(cases$binomial_trials$wobs == 4)
   expect_null(vs_screen(cases$poisson, NULL)$args_search$search_screen)
 })
 
@@ -160,6 +159,7 @@ test_that(paste(
   "`search_screen = 1` projects one candidate per step, and the approximate",
   "gain picks the forward choices for strong effects"
 ), {
+  skip_on_cran()
   count_proj <- function(expr) {
     calls <- new.env()
     calls$n <- 0L
@@ -195,6 +195,7 @@ test_that(paste(
 })
 
 test_that("`search_screen` applies to models with offsets", {
+  skip_on_cran()
   for (fam in list(binomial(), poisson())) {
     refm <- refm_screen(fam, n = 200, offset = TRUE)
     expect_true(any(refm$offset != 0), info = fam$family)
@@ -235,6 +236,7 @@ test_that(paste(
   "non-canonical link, a factor in an interaction and a custom divergence",
   "minimizer"
 ), {
+  skip_on_cran()
   expect_screen_fallback(refm_screen(binomial(link = "probit")),
                          info = "probit link")
   expect_screen_fallback(refm_screen(fml = y ~ x1 + x2 + f + x1:f),
@@ -279,6 +281,7 @@ test_that(paste(
   "`search_screen` reaches the fold searches of cv_varsel() (LOO and K-fold)",
   "and is reused by cv_varsel.vsel() and varsel.vsel()"
 ), {
+  skip_on_cran()
   refm <- refm_screen()
   args_cv <- list(refm, validate_search = TRUE, search_screen = 3,
                   nclusters = 3, ndraws_pred = 20, nterms_max = 3,
@@ -350,6 +353,7 @@ test_that(paste(
   "the screened fold searches of LOO CV use the perturbed observation weights",
   "and draws"
 ), {
+  skip_on_cran()
   refm <- refm_screen()
   # Records the results of perturb_refmodel() (one per fold) and, for each
   # screened search, its reference model, `p_ref` and the screen_gains() inputs:
@@ -452,13 +456,14 @@ test_that(paste(
   }, numeric(1))
   expect_equal(gains[1:2], gains_solve, tolerance = 1e-10)
   expect_identical(gains[3], 0)
-  expect_true(all(gains[1:2] > 0))
+  expect_all_true_tst(gains[1:2] > 0)
 })
 
 test_that(paste(
   "`search_screen` at least the number of candidates gives the plain forward",
   "result with user-defined `search_terms` and with a collinear column"
 ), {
+  skip_on_cran()
   refm <- refm_screen()
   search_terms <- force_search_terms(
     forced_terms = "x1", optional_terms = c("x2", "x3", "x4", "f")
@@ -477,4 +482,21 @@ test_that(paste(
   res_col1 <- with_call_count(vs_screen(refm_col, 1, nterms_max = 4))
   expect_identical(res_col1$ok, 1L)
   expect_length(ranking(res_col1$value)$fulldata, 4)
+})
+
+test_that(paste(
+  "the score-screened search does not project onto the submodel with all",
+  "terms of the reference model"
+), {
+  withr::local_options(projpred.full_size_ref = NULL)
+  refm <- refm_screen(fml = y ~ x1 + x2 + x3 + x4)
+  res <- with_call_count(vs_screen(refm, 1, nterms_max = NULL))
+  expect_identical(res$ok, 1L)
+  vs <- res$value
+  expect_length(vs$predictor_ranking, 4)
+  expect_true(vs$full_ref)
+  # The last step of the screen added the last term without a projection:
+  expect_null(vs$search_path$outdmins[[5]])
+  expect_false(is.null(vs$search_path$outdmins[[4]]))
+  expect_identical(vs$summaries$sub[[5]], vs$summaries$ref)
 })

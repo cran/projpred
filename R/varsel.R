@@ -23,11 +23,12 @@
 #' draws or `nclusters_pred` clusters (`TRUE`) or should their projections from
 #' the search part, which used `ndraws` draws or `nclusters` clusters, be re-used
 #' (`FALSE`)?
-#' @param ndraws Number of posterior draws used in the search part. Ignored if
-#'   `nclusters` is not `NULL` or in case of L1 search (because L1 search always
-#'   uses a single cluster). If both (`nclusters` and `ndraws`) are `NULL`, the
-#'   number of posterior draws from the reference model is used for `ndraws`.
-#'   See also section "Details" below.
+#' @param ndraws Number of posterior draws used in the search part. Ignored
+#'   with a warning if `nclusters` is not `NULL` (the default is 20) or in case
+#'   of L1 search (because L1 search always uses a single cluster). To use
+#'   `ndraws`, set `nclusters = NULL`. If both (`nclusters` and `ndraws`) are
+#'   `NULL`, the number of posterior draws from the reference model is used for
+#'   `ndraws`. See also section "Details" below.
 #' @param nclusters Number of clusters of posterior draws used in the search
 #'   part. Ignored in case of L1 search (because L1 search always uses a single
 #'   cluster). For the meaning of `NULL`, see argument `ndraws`. See also
@@ -45,7 +46,11 @@
 #'   `D` is the number of terms in the reference model (or in `search_terms`, if
 #'   supplied). Note that `nterms_max` does not count the intercept, so use
 #'   `nterms_max = 0` for the intercept-only model. (Correspondingly, `D` above
-#'   does not count the intercept.)
+#'   does not count the intercept.) If the search reaches the submodel with all
+#'   search terms and these are all terms of the reference model, this submodel
+#'   gets the predictive performance of the reference model, without a
+#'   projection (see section "Submodel with all terms of the reference model" in
+#'   [projpred-package]).
 #' @param penalty Only relevant for L1 search. A numeric vector determining the
 #'   relative penalties or costs for the predictors. A value of `0` means that
 #'   those predictors have no cost and will therefore be selected first, whereas
@@ -68,29 +73,25 @@
 #'   about this.
 #'   * `thresh`: Convergence threshold when computing the L1 path (default:
 #'   `1e-6`). Usually, there is no need to change this.
-#' @param lambda_min_ratio Deprecated (please use `search_control` instead).
-#'   Only relevant for L1 search. Ratio between the smallest and largest lambda
-#'   in the L1-penalized search. This parameter essentially determines how long
-#'   the search is carried out, i.e., how large submodels are explored. No need
-#'   to change this unless the program gives a warning about this.
-#' @param nlambda Deprecated (please use `search_control` instead). Only
-#'   relevant for L1 search. Number of values in the lambda grid for
-#'   L1-penalized search. No need to change this unless the program gives a
-#'   warning about this.
-#' @param thresh Deprecated (please use `search_control` instead). Only relevant
-#'   for L1 search. Convergence threshold when computing the L1 path. Usually,
-#'   there is no need to change this.
 #' @param search_terms Only relevant for forward search. A custom character
 #'   vector of predictor term blocks to consider for the search. Section
 #'   "Details" below describes more precisely what "predictor term block" means.
 #'   The intercept (`"1"`) is always included internally via `union()`, so
 #'   there's no difference between including it explicitly or omitting it. The
 #'   default `search_terms` considers all the terms in the reference model's
-#'   formula and, for each smooth term, the linear terms of its variables. A
-#'   smooth term can enter the search only after the linear terms of its
-#'   variables that are search terms without a smooth term; the smooth term then
+#'   formula and, for each smooth term, the linear terms of its variables
+#'   (except the factor of a factor smooth) and its `by` factor. A smooth term
+#'   can enter the search only after or together with those linear terms of
+#'   its variables (including the factor of a factor smooth and the `by`
+#'   factor) that are search terms without a smooth term; the smooth term then
 #'   adds the nonlinear part. To search a smooth term without its linear terms,
-#'   leave these linear terms out of `search_terms`.
+#'   leave these linear terms out of `search_terms`. If a linear term of custom
+#'   `search_terms` can enter the search only after a smooth term that contains
+#'   it, where it adds nothing, the forward search drops it from the elements
+#'   that also have this smooth term, with a message. (A factor smooth contains
+#'   only the linear term of its factor.) The same holds for a `mo()` term of
+#'   the variable of the linear term if the submodels have an intercept.
+#'   Element `args_search` of the output then holds the changed `search_terms`.
 #' @param search_screen Only relevant for forward search. `NULL` (default) for
 #'   the plain forward search, or a single positive integer m for a screened
 #'   forward search: in each step, a cheap criterion ranks the candidates, and
@@ -105,9 +106,8 @@
 #'   current submodel, which approximates the reduction of the KL divergence.
 #'   The model matrix of the search terms must be possible to build (for
 #'   example, no missing values and no zero-variance columns). With offsets,
-#'   the score statistic approximates the reduction of the objective that the
-#'   submodels are fitted to, which has no offsets; the exact projections still
-#'   choose the term. We recommend m = 3.
+#'   the score statistic uses the reference and submodel means with offsets.
+#'   We recommend m = 3.
 #'   * Augmented-data projection with the [brms::cumulative()] family (logit
 #'   or probit link), without offsets, multilevel terms and additive terms,
 #'   and with one model-matrix column per search term (for example, no
@@ -144,7 +144,8 @@
 #'   divergence minimizer (see argument `div_minimizer` of [init_refmodel()] as
 #'   well as section "Draw-wise divergence minimizers" of [projpred-package])
 #'   when refitting the submodels for the performance evaluation (if `refit_prj`
-#'   is `TRUE`).
+#'   is `TRUE`). A name close to an argument of [varsel()] (a misspelled
+#'   argument) gives a warning.
 #'
 #' @details
 #'
@@ -217,12 +218,14 @@
 #'   candidate models, specify `search_terms = c("x1", "x1 + x2", "x1 + x3",
 #'   "x1 + x2 + x3")` (or, in a simpler way that leads to the same results,
 #'   `search_terms = c("x1", "x1 + x2", "x1 + x3")`, for which helper function
-#'   [force_search_terms()] exists). This search would start with `y ~ 1` as the
-#'   only candidate at model size 0. At model size 1, `y ~ x1` would be the only
-#'   candidate. At model size 2, `y ~ x1 + x2` and `y ~ x1 + x3` would be the
-#'   two candidates. At the last model size of 3, `y ~ x1 + x2 + x3` would be
-#'   the only candidate. As another example, to exclude `x1` from the search,
-#'   specify `search_terms = c("x2", "x3", "x2 + x3")` (or, in a simpler way
+#'   [force_search_terms()] exists; `search_terms = force_search_terms("x1")`
+#'   takes the other terms from the reference model). This search would start
+#'   with `y ~ 1` as the only candidate at model size 0. At model size 1,
+#'   `y ~ x1` would be the only candidate. At model size 2, `y ~ x1 + x2` and
+#'   `y ~ x1 + x3` would be the two candidates. At the last model size of 3,
+#'   `y ~ x1 + x2 + x3` would be the only candidate. As another example, to
+#'   exclude `x1` from the search, specify
+#'   `search_terms = c("x2", "x3", "x2 + x3")` (or, in a simpler way
 #'   that leads to the same results, `search_terms = c("x2", "x3")`).
 #'
 #'   The elements of `search_terms` are not exclusive alternatives. A
@@ -246,7 +249,9 @@
 #'
 #' @return An object of class `vsel`. The elements of this object are not meant
 #'   to be accessed directly but instead via helper functions (see the main
-#'   vignette and [projpred-package]).
+#'   vignette and [projpred-package]). Exceptions are elements `loo_ref` and
+#'   `psis_eval_diagnostics` of a [cv_varsel()] result (see section "Details"
+#'   of [cv_varsel()]).
 #'
 #' @seealso [cv_varsel()]
 #'
@@ -278,8 +283,10 @@ varsel <- function(object, ...) {
 #' @rdname varsel
 #' @export
 varsel.default <- function(object, ...) {
-  refmodel <- get_refmodel(object, ...)
-  return(varsel(refmodel, ...))
+  refmodel <- with_error_call(get_refmodel(object, ...),
+                              from = c("get_refmodel", "init_refmodel"))
+  return(do.call("varsel", c(list(quote(refmodel)),
+                             dots_after_refmodel(list(...)))))
 }
 
 #' @rdname varsel
@@ -291,10 +298,12 @@ varsel.vsel <- function(object, ...) {
   arg_nms_internal_used <- intersect(arg_nms_internal, ...names())
   n_arg_nms_internal_used <- length(arg_nms_internal_used)
   if (n_arg_nms_internal_used > 0) {
-    stop("Argument", if (n_arg_nms_internal_used > 1) "s" else "", " ",
-         paste(paste0("`", arg_nms_internal_used, "`"), collapse = ", "), " ",
-         "cannot be specified in this case because varsel.vsel() specifies ",
-         if (n_arg_nms_internal_used > 1) "them" else "it", " ", "internally.")
+    rlang::abort(paste0(
+      "Argument", if (n_arg_nms_internal_used > 1) "s" else "", " ",
+      paste(paste0("`", arg_nms_internal_used, "`"), collapse = ", "), " ",
+      "cannot be specified in this case because varsel.vsel() specifies ",
+      if (n_arg_nms_internal_used > 1) "them" else "it", " ", "internally."
+    ))
   }
   return(varsel(
     object = get_refmodel(object),
@@ -325,9 +334,6 @@ varsel.refmodel <- function(
     nterms_max = NULL,
     verbose = getOption("projpred.verbose", as.integer(interactive())),
     search_control = NULL,
-    lambda_min_ratio = 1e-5,
-    nlambda = 150,
-    thresh = 1e-6,
     penalty = NULL,
     search_terms = NULL,
     search_screen = NULL,
@@ -335,26 +341,13 @@ varsel.refmodel <- function(
     seed = NA,
     ...
 ) {
-  if (!missing(lambda_min_ratio)) {
-    warning("Argument `lambda_min_ratio` is deprecated. Please specify ",
-            "control arguments for the search via argument `search_control`. ",
-            "Now using `lambda_min_ratio` as element `lambda_min_ratio` of ",
-            "`search_control`.")
-    search_control$lambda_min_ratio <- lambda_min_ratio
-  }
-  if (!missing(nlambda)) {
-    warning("Argument `nlambda` is deprecated. Please specify control ",
-            "arguments for the search via argument `search_control`. ",
-            "Now using `nlambda` as element `nlambda` of `search_control`.")
-    search_control$nlambda <- nlambda
-  }
-  if (!missing(thresh)) {
-    warning("Argument `thresh` is deprecated. Please specify control ",
-            "arguments for the search via argument `search_control`. ",
-            "Now using `thresh` as element `thresh` of `search_control`.")
-    search_control$thresh <- thresh
-  }
-  verbose <- verbose_from_deprecated_options(verbose, with_cv = FALSE)
+  # A new record of the fallbacks of the monotonic projection (see
+  # mo_smooth_fallback()):
+  mo_fallback_message(start = TRUE)
+  stop_defunct_args("varsel()", args_search_control(), ...)
+  warn_old_options()
+  warn_unused_dots("varsel()", names(formals(varsel.refmodel)), ...,
+                   strict = FALSE)
 
   if (exists(".Random.seed", envir = .GlobalEnv)) {
     rng_state_old <- get(".Random.seed", envir = .GlobalEnv)
@@ -377,7 +370,10 @@ varsel.refmodel <- function(
   args <- parse_args_varsel(
     refmodel = refmodel, method = method, refit_prj = refit_prj,
     nterms_max = nterms_max, nclusters = nclusters, search_terms = search_terms,
-    verbose = verbose, search_screen = search_screen
+    verbose = verbose, search_screen = search_screen,
+    # A re-used search gave the warning for an ignored `ndraws` when it was
+    # made:
+    ndraws = if (is.null(search_out)) ndraws
   )
   method <- args$method
   refit_prj <- args$refit_prj
@@ -388,6 +384,7 @@ varsel.refmodel <- function(
   search_screen <- args$search_screen
   nterms_all <- args$nterms_all
   verbose <- args$verbose
+  full_ref <- args$full_ref
 
   # Pre-process `d_test`:
   if (is.null(d_test)) {
@@ -411,20 +408,26 @@ varsel.refmodel <- function(
       stopifnot(all(hasNA_y_oscale_test))
     }
     if (length(d_test[["weights"]]) != nrow(d_test[["data"]])) {
-      stop("Element `d_test$weights` needs to have length equal to the number ",
-           "of test observations.")
+      rlang::abort(paste0(
+        "Element `d_test$weights` needs to have length equal to the number ",
+        "of test observations."
+      ))
     }
     if (length(d_test[["offset"]]) != nrow(d_test[["data"]])) {
-      stop("Element `d_test$offset` needs to have length equal to the number ",
-           "of test observations.")
+      rlang::abort(paste0(
+        "Element `d_test$offset` needs to have length equal to the number ",
+        "of test observations."
+      ))
     }
     if (refmodel$family$for_augdat) {
       d_test$y <- as.factor(d_test$y)
       if (!all(levels(d_test$y) %in% refmodel$family$cats)) {
-        stop("The levels of the response variable (after coercing it to a ",
-             "`factor`) have to be a subset of `family$cats`. Either modify ",
-             "`d_test$y` accordingly or see the documentation for ",
-             "extend_family()'s argument `augdat_y_unqs` to solve this.")
+        rlang::abort(paste0(
+          "The levels of the response variable (after coercing it to a ",
+          "`factor`) have to be a subset of `family$cats`. Either modify ",
+          "`d_test$y` accordingly or see the documentation for ",
+          "extend_family()'s argument `augdat_y_unqs` to solve this."
+        ))
       }
       # Re-assign the original levels because some levels might be missing:
       d_test$y <- factor(d_test$y, levels = refmodel$family$cats)
@@ -432,17 +435,21 @@ varsel.refmodel <- function(
       if (is.null(refmodel$family$cats) &&
           (is.factor(d_test$y_oscale) || is.character(d_test$y_oscale) ||
            is.logical(d_test$y_oscale))) {
-        stop("If the original (i.e., non-latent) response is `factor`-like, ",
-             "`family$cats` must not be `NULL`. See the documentation for ",
-             "extend_family()'s argument `latent_y_unqs` to solve this.")
+        rlang::abort(paste0(
+          "If the original (i.e., non-latent) response is `factor`-like, ",
+          "`family$cats` must not be `NULL`. See the documentation for ",
+          "extend_family()'s argument `latent_y_unqs` to solve this."
+        ))
       }
       if (!is.null(refmodel$family$cats)) {
         d_test$y_oscale <- as.factor(d_test$y_oscale)
         if (!all(levels(d_test$y_oscale) %in% refmodel$family$cats)) {
-          stop("The levels of the response variable (after coercing it to a ",
-               "`factor`) have to be a subset of `family$cats`. Either modify ",
-               "`d_test$y_oscale` accordingly or see the documentation for ",
-               "extend_family()'s argument `latent_y_unqs` to solve this.")
+          rlang::abort(paste0(
+            "The levels of the response variable (after coercing it to a ",
+            "`factor`) have to be a subset of `family$cats`. Either modify ",
+            "`d_test$y_oscale` accordingly or see the documentation for ",
+            "extend_family()'s argument `latent_y_unqs` to solve this."
+          ))
         }
         # Re-assign the original levels because some levels might be missing:
         d_test$y_oscale <- factor(d_test$y_oscale,
@@ -460,26 +467,29 @@ varsel.refmodel <- function(
   if (!is.null(search_out)) {
     search_path <- search_out[["search_path"]]
   } else {
-    search_path <- .select(
+    search_path <- with_error_call(.select(
       refmodel = refmodel, ndraws = ndraws, nclusters = nclusters,
       method = method, nterms_max = nterms_max, penalty = penalty,
       verbose = verbose, search_control = search_control,
       search_terms = search_terms,
       search_terms_was_null = search_terms_was_null,
-      search_screen = search_screen, ...
-    )
+      search_screen = search_screen, skip_full = full_ref, ...
+    ))
   }
+  full_ref <- full_ref &&
+    ranking_is_full(search_path$predictor_ranking, nterms_all)
 
   # "Run" the performance evaluation for the submodels along the predictor
   # ranking (in fact, we only prepare the performance evaluation by computing
   # precursor quantities, but for users, this difference is not perceivable):
-  perf_eval_out <- perf_eval(
+  perf_eval_out <- with_error_call(perf_eval(
     search_path = search_path, refmodel = refmodel, refit_prj = refit_prj,
     ndraws = ndraws_pred, nclusters = nclusters_pred, indices_test = NULL,
     newdata_test = d_test$data, offset_test = d_test$offset,
     wobs_test = d_test$weights, y_test = d_test$y,
-    y_oscale_test = d_test$y_oscale, verbose = verbose, ...
-  )
+    y_oscale_test = d_test$y_oscale, verbose = verbose, full_ref = full_ref,
+    ...
+  ))
 
   # Predictive performance of the reference model:
   if (inherits(refmodel, "datafit")) {
@@ -517,9 +527,11 @@ varsel.refmodel <- function(
       if (inherits(refmodel$fit, "stanreg") &&
           length(refmodel$fit$offset) > 0) {
         if ("projpred_internal_offs_stanreg" %in% names(newdata_for_ref)) {
-          stop("Need to write to column `projpred_internal_offs_stanreg` of ",
-               "`d_test$data`, but that column already exists. Please rename ",
-               "this column in `d_test$data` and try again.")
+          rlang::abort(paste0(
+            "Need to write to column `projpred_internal_offs_stanreg` of ",
+            "`d_test$data`, but that column already exists. Please rename ",
+            "this column in `d_test$data` and try again."
+          ))
         }
         newdata_for_ref$projpred_internal_offs_stanreg <- d_test$offset
       }
@@ -537,6 +549,12 @@ varsel.refmodel <- function(
       eta = eta_test
     )
   }
+  sub <- perf_eval_out[["sub_summaries"]]
+  if (full_ref) {
+    # The submodel with all search terms gives the results of the reference
+    # model (see full_size_ref_ok()):
+    sub[length(sub)] <- list(ref)
+  }
 
   # The object to be returned:
   vs <- nlist(refmodel,
@@ -548,10 +566,14 @@ varsel.refmodel <- function(
               type_test = d_test$type,
               y_wobs_test,
               nobs_test,
-              summaries = nlist(sub = perf_eval_out[["sub_summaries"]], ref),
+              summaries = nlist(sub, ref),
               summaries_fast = NULL,
+              summaries_fulldata_path = NULL,
+              loo_ref = NULL,
+              psis_eval_diagnostics = NULL,
               nterms_all,
               nterms_max,
+              full_ref,
               method,
               cv_method = NULL,
               nloo = NULL,
@@ -582,6 +604,9 @@ varsel.refmodel <- function(
               refit_prj,
               projpred_version = utils::packageVersion("projpred"))
   class(vs) <- "vsel"
+  # The additive submodels with unconstrained projections of mo() terms (see
+  # mo_smooth_fallback()):
+  mo_fallback_message()
 
   return(vs)
 }
@@ -602,11 +627,17 @@ varsel.refmodel <- function(
 #   `outdmins` (the submodel fits along the predictor ranking, with the number
 #   of fits per model size being equal to the number of projected draws), and
 #   `p_sel` (the output from get_refdist() for the search).
+# @param skip_full A single logical value. `TRUE` means that the forward search
+#   does not project onto the submodel with all search terms (its element of
+#   `outdmins` is `NULL`). The caller sets this if `nterms_max` is the size of
+#   that submodel and the submodel gets the results of the reference model (see
+#   full_size_ref_ok()).
 .select <- function(refmodel, ndraws, nclusters, reweighting_args = NULL,
                     method, nterms_max, penalty, verbose,
                     verbose_line_length = 5, verbose_txt_add = "",
                     search_control, return_outdmins = TRUE,
-                    search_screen = NULL, ...) {
+                    search_screen = NULL, skip_full = FALSE,
+                    ..., call = rlang::caller_env()) {
   if (is.null(reweighting_args)) {
     if (!is.null(refmodel$draws_shift)) {
       # The shifted draws of perturb_refmodel(), which checked that they are
@@ -631,6 +662,7 @@ varsel.refmodel <- function(
       )[["clust_used"]],
       draws_shift = refmodel$draws_shift
     )
+    p_sel <- mo_add_cache(p_sel, refmodel)
   }
 
   verb_out(rep("-", verbose_line_length), "\nRunning ", method, " search ",
@@ -640,13 +672,14 @@ varsel.refmodel <- function(
   if (method == "L1") {
     search_path <- search_L1(
       p_ref = p_sel, refmodel = refmodel, nterms_max = nterms_max,
-      penalty = penalty, search_control = search_control
+      penalty = penalty, search_control = search_control, call = call
     )
   } else if (method == "forward") {
     search_path <- search_forward(
       p_ref = p_sel, refmodel = refmodel, nterms_max = nterms_max,
       verbose = verbose, search_control = search_control,
-      return_outdmins = return_outdmins, search_screen = search_screen, ...
+      return_outdmins = return_outdmins, search_screen = search_screen,
+      skip_full = skip_full, ...
     )
   }
   verb_out(rep("-", verbose_line_length), verbose = verbose)
@@ -663,45 +696,83 @@ varsel.refmodel <- function(
 # repeating the same code both in varsel() and cv_varsel().
 parse_args_varsel <- function(refmodel, method, refit_prj, nterms_max,
                               nclusters, search_terms, verbose,
-                              search_screen = NULL) {
+                              search_screen = NULL, ndraws = NULL,
+                              call = rlang::caller_env()) {
   search_terms_was_null <- is.null(search_terms)
   if (search_terms_was_null) {
     search_terms <- split_formula(refmodel$formula,
                                   data = refmodel$fetch_data())
+  } else if (inherits(search_terms, "forced_search_terms")) {
+    # force_search_terms() without `optional_terms`
+    search_terms <- expand_forced_search_terms(
+      search_terms,
+      split_formula(refmodel$formula, data = refmodel$fetch_data()),
+      call = call
+    )
   }
   search_terms <- union("1", search_terms)
   has_group_features <- formula_contains_group_terms(refmodel$formula)
   has_additive_features <- formula_contains_additive_terms(refmodel$formula)
 
   stopifnot(!is.null(method))
-  if (method == "l1") {
+  if (identical(method, "l1")) {
     method <- toupper(method)
+  }
+  if (!is.character(method) || length(method) != 1 ||
+      !method %in% c("L1", "forward")) {
+    rlang::abort(msg_not_one_of("method", c("forward", "L1"), method),
+                 call = call)
   }
   if (method == "L1") {
     if (has_group_features || has_additive_features) {
-      stop("L1 search is only supported for reference models without ",
-           "multilevel and without additive (\"smoothing\") terms.")
+      rlang::abort(paste0(
+        "L1 search is only supported for reference models without ",
+        "multilevel and without additive (\"smoothing\") terms."
+      ), call = call)
     }
     if (!search_terms_was_null) {
       warning("Argument `search_terms` only takes effect if ",
               "`method = \"forward\"`.")
     }
     if (refmodel$family$for_augdat) {
-      stop("Currently, the augmented-data projection may not be combined ",
-           "with an L1 search.")
+      rlang::abort(paste0(
+        "Currently, the augmented-data projection may not be combined ",
+        "with an L1 search."
+      ), call = call)
     }
   }
-  if (!method %in% c("L1", "forward")) {
-    stop("Unexpected value for argument `method`.")
+  # User search terms can combine a smooth term with a `by` variable and a
+  # group-level term that the reference model formula does not have together
+  # (see check_smooth_by_data()). The submodels consist of search terms only.
+  # (Before drop_unreachable_linear(), which also parses the terms.)
+  if (method == "forward" && !search_terms_was_null) {
+    trms_s <- setdiff(search_terms, "1")
+    if (length(trms_s)) {
+      trms_s <- extract_terms_response(
+        as.formula(paste("~", paste(trms_s, collapse = " + "))),
+        call = call
+      )
+      check_smooth_by_data(trms_s$additive_terms, data = NULL,
+                           grp_terms = trms_s$group_terms, call = call)
+    }
   }
+  if (method == "forward" && !search_terms_was_null) {
+    search_terms <- drop_unreachable_linear(search_terms)
+  }
+  # Unsupported cases of monotonic projections of mo() terms, before the
+  # search starts:
+  check_mo_monotone(refmodel, terms_ = search_terms, method = method,
+                    call = call)
 
   if (!is.null(search_screen)) {
     if (!is.numeric(search_screen) || length(search_screen) != 1 ||
         !is.finite(search_screen) || search_screen < 1 ||
         search_screen > .Machine$integer.max ||
         search_screen != round(search_screen)) {
-      stop("Argument `search_screen` must be `NULL` or a single positive ",
-           "integer.")
+      rlang::abort(paste0(
+        "Argument `search_screen` must be `NULL` or a single positive ",
+        "integer."
+      ), call = call)
     }
     search_screen <- as.integer(search_screen)
     if (method != "forward") {
@@ -717,15 +788,33 @@ parse_args_varsel <- function(refmodel, method, refit_prj, nterms_max,
     refit_prj <- FALSE
   }
 
+  # A `datafit` has a single draw, so `ndraws` does not matter there:
+  if (!is.null(ndraws) && !inherits(refmodel, "datafit")) {
+    if (method == "L1") {
+      warning("Argument `ndraws` is ignored because the L1 search always ",
+              "uses a single cluster.", call. = FALSE)
+    } else if (!is.null(nclusters)) {
+      warning("Argument `ndraws` is ignored because argument `nclusters` is ",
+              "not `NULL` (here: ", nclusters, "). To use `ndraws` draws in ",
+              "the search, set `nclusters = NULL`.", call. = FALSE)
+    }
+  }
+
   if (method == "L1") {
     nclusters <- 1
   }
 
   if (!has_group_features &&
       getOption("projpred.warn_instable_projections", TRUE) &&
-      method == "L1" && refmodel$family$family == "poisson") {
+      method == "L1" &&
+      refmodel$family$family %in% c("poisson", "negbinomial")) {
+    fam_nm <- if (refmodel$family$family == "poisson") {
+      "Poisson"
+    } else {
+      "negative binomial"
+    }
     warning(
-      "For non-multilevel Poisson models, an L1 search based on the ",
+      "For non-multilevel ", fam_nm, " models, an L1 search based on the ",
       "traditional projection may be instable. The latent projection may be a ",
       "remedy. See section \"Troubleshooting\" of the main vignette for more ",
       "information."
@@ -745,10 +834,17 @@ parse_args_varsel <- function(refmodel, method, refit_prj, nterms_max,
   }
   nterms_max <- min(nterms_all, nterms_max)
 
-  # The warning applies if the submodel with all search terms is reached and
-  # has group-level terms:
-  if (nterms_max == nterms_all &&
+  # Whether the submodel with all search terms gets the results of the
+  # reference model instead of a projection (see full_size_ref_ok()):
+  full_ref <- nterms_max == nterms_all &&
+    full_size_ref_ok(refmodel, search_terms = search_terms,
+                     search_terms_was_null = search_terms_was_null)
+
+  # The warning applies if the submodel with all search terms is reached, is
+  # projected and has group-level terms:
+  if (nterms_max == nterms_all && !full_ref &&
       formula_contains_group_terms(make_formula(search_terms)) &&
+      mlvl_uses_lmer(search_terms, refmodel) &&
       getOption("projpred.warn_instable_projections", TRUE) &&
       (refmodel$family$family == "gaussian" || refmodel$family$for_latent)) {
     warning(
@@ -764,7 +860,62 @@ parse_args_varsel <- function(refmodel, method, refit_prj, nterms_max,
 
   return(nlist(method, refit_prj, nterms_max, nclusters, search_terms,
                search_terms_was_null, nterms_all, verbose,
-               search_screen))
+               search_screen, full_ref))
+}
+
+# Whether the submodel with all of the search terms `search_terms` gets the
+# results of the reference model instead of a projection (global option
+# `projpred.full_size_ref`, default `TRUE`). If this submodel has all terms of
+# the reference model, its projection reproduces each projected reference draw
+# (in the limit of a converged fit), so the reference model gives the results
+# that this projection should give. The family and the link of the submodels
+# are those of the reference model. This function cannot check whether a custom
+# `ref_predfun` comes from `refmodel$formula`. A `datafit` has no reference
+# predictions. With global option `projpred.mlvl_proj_ref_new`, the projection
+# target has new group-level effects, which a submodel cannot reproduce.
+full_size_ref_ok <- function(refmodel, search_terms, search_terms_was_null) {
+  if (!isTRUE(getOption("projpred.full_size_ref", TRUE)) ||
+      inherits(refmodel, "datafit")) {
+    return(FALSE)
+  }
+  if (getOption("projpred.mlvl_proj_ref_new", FALSE) &&
+      formula_contains_group_terms(refmodel$formula)) {
+    return(FALSE)
+  }
+  if (search_terms_was_null) {
+    return(TRUE)
+  }
+  terms_ref <- split_formula(refmodel$formula, data = refmodel$fetch_data())
+  return(setequal(flat_term_labels(search_terms), flat_term_labels(terms_ref)))
+}
+
+# Whether the predictor ranking `ranking` gives the submodel with all search
+# terms (of size `nterms_all`, see nterms_search_all()).
+ranking_is_full <- function(ranking, nterms_all) {
+  return(count_terms_chosen(c("1", ranking)) - 1L == nterms_all)
+}
+
+# For a CV fold with `full_ref = TRUE` (see perf_eval()): checks that the
+# ranking of the fold ends with the submodel with all of the search terms
+# `search_terms`. The forward and the L1 search always reach it if
+# `nterms_max` is its size.
+check_fold_full <- function(full_ref, ranking, search_terms) {
+  if (full_ref &&
+      !ranking_is_full(ranking, nterms_search_all(search_terms))) {
+    stop("The predictor ranking of a CV fold does not reach the submodel ",
+         "with all search terms. Please notify the package maintainer.")
+  }
+  return(invisible(NULL))
+}
+
+# The cross-entropy `ce` of the projected reference draws `p_ref` with
+# themselves, as init_submodl() computes it for a submodel fit. It is the `ce` of
+# the submodel with all terms of the reference model (see full_size_ref_ok()).
+ce_ref_self <- function(p_ref, refmodel) {
+  p_ref$mu <- p_ref$mu_offs
+  ce <- refmodel$family$ce(p_ref, nlist(weights = refmodel$wobs),
+                           list(mu = p_ref$mu_offs, dis = p_ref$dis))
+  return(weighted.mean(ce, p_ref$wdraws_prj))
 }
 
 # The text of the warning about the projection onto the full Gaussian (or

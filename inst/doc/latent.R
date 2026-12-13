@@ -209,6 +209,80 @@ rk_nebin <- ranking(cvvs_nebin)
 ( predictors_final_nebin <- head(rk_nebin[["fulldata"]],
                                  size_decided_nebin) )
 
+## ----dat_student--------------------------------------------------------------
+set.seed(457211)
+dat_student <- dat_poiss
+coefs_con_student <- seq(from = 0.2, to = 0.8, length.out = 4)
+coefs_cat_student <- seq(from = 0.2, to = 0.8, length.out = 4)
+linpred_student <- as.vector(
+  as.matrix(dat_student[, paste0("x.", 1:4)]) %*% coefs_con_student
+) + coefs_cat_student[dat_student$xcat]
+dat_student$y <- linpred_student + 0.5 * rt(N, df = 3)
+
+## ----ref_fit_student----------------------------------------------------------
+refm_fit_student <- brms::brm(
+  formula = refm_fml,
+  family = brms::student(),
+  data = dat_student,
+  prior = brms::prior(R2D2(mean_R2 = 1/3, prec_R2 = 3)),
+  ### Only for the sake of speed (not recommended in general):
+  chains = 2,
+  ###
+  silent = 2,
+  refresh = 0
+)
+
+## ----cvvs_student-------------------------------------------------------------
+refm_sigma <- as.matrix(refm_fit_student)[, "sigma"]
+refm_nu <- as.matrix(refm_fit_student)[, "nu", drop = FALSE]
+latent_ll_oscale_student <- function(ilpreds,
+                                     dis,
+                                     y_oscale,
+                                     wobs = rep(1, ncol(ilpreds)),
+                                     cens,
+                                     cl_ref,
+                                     wdraws_ref = rep(1, length(cl_ref))) {
+  refm_nu_agg <- as.vector(cl_agg(refm_nu, cl = cl_ref, wdraws = wdraws_ref))
+  y_oscale_mat <- matrix(y_oscale, nrow = nrow(ilpreds), ncol = ncol(ilpreds),
+                         byrow = TRUE)
+  wobs_mat <- matrix(wobs, nrow = nrow(ilpreds), ncol = ncol(ilpreds),
+                     byrow = TRUE)
+  ll_unw <- dt((y_oscale_mat - ilpreds) / dis, df = refm_nu_agg, log = TRUE) -
+    log(dis)
+  return(wobs_mat * ll_unw)
+}
+latent_ppd_oscale_student <- function(ilpreds_resamp,
+                                      dis_resamp,
+                                      wobs = rep(1, ncol(ilpreds_resamp)),
+                                      cl_ref,
+                                      wdraws_ref = rep(1, length(cl_ref)),
+                                      idxs_prjdraws) {
+  refm_nu_agg <- as.vector(cl_agg(refm_nu, cl = cl_ref, wdraws = wdraws_ref))
+  refm_nu_agg_resamp <- refm_nu_agg[idxs_prjdraws]
+  ppd <- ilpreds_resamp + dis_resamp * matrix(
+    rt(prod(dim(ilpreds_resamp)), df = refm_nu_agg_resamp),
+    nrow = nrow(ilpreds_resamp), ncol = ncol(ilpreds_resamp)
+  )
+  return(ppd)
+}
+refm_student <- get_refmodel(refm_fit_student, latent = TRUE,
+                             dis = refm_sigma,
+                             latent_ll_oscale = latent_ll_oscale_student,
+                             latent_ppd_oscale = latent_ppd_oscale_student)
+cvvs_student <- cv_varsel(
+  refm_student,
+  ### In interactive use, we recommend not to deactivate the verbose mode:
+  verbose = 0
+  ###
+)
+
+## ----plot_vsel_student, fig.alt="The same kind of plot for the latent projection of the Student-t model, with the expected log predictive density on the vertical axis."----
+plot(cvvs_student, stats = "elpd", deltas = TRUE)
+
+## ----size_sgg_student---------------------------------------------------------
+( size_sgg_student <- suggest_size(cvvs_student, stat = "elpd") )
+head(ranking(cvvs_student)[["fulldata"]], size_sgg_student)
+
 ## ----data_surv----------------------------------------------------------------
 N_surv <- 500
 n_pred <- 50

@@ -38,11 +38,9 @@ cv_varsel(object, ...)
   K = if (!inherits(object, "datafit")) 5 else 10,
   cvfits = object$cvfits,
   search_control = NULL,
-  lambda_min_ratio = 1e-05,
-  nlambda = 150,
-  thresh = 1e-06,
   validate_search = TRUE,
   loo_perturb_alpha = 10,
+  fulldata_path = FALSE,
   seed = NA,
   search_terms = NULL,
   search_screen = NULL,
@@ -62,7 +60,8 @@ to \code{\link[=cv_varsel.refmodel]{cv_varsel.refmodel()}}. For \code{\link[=cv_
 the divergence minimizer (see argument \code{div_minimizer} of \code{\link[=init_refmodel]{init_refmodel()}}
 as well as section "Draw-wise divergence minimizers" of \link{projpred-package})
 when refitting the submodels for the performance evaluation (if \code{refit_prj}
-is \code{TRUE}).}
+is \code{TRUE}). A name close to an argument of \code{\link[=cv_varsel]{cv_varsel()}} (a misspelled
+argument) gives a warning.}
 
 \item{cv_method}{The CV method, either \code{"LOO"} or \code{"kfold"}. In the \code{"LOO"}
 case, a Pareto-smoothed importance sampling leave-one-out CV (PSIS-LOO CV)
@@ -114,11 +113,12 @@ fold-wise predictor rankings, and 10 otherwise.}
 \code{"forward"} for forward search and \code{"L1"} for L1 search. See also section
 "Details" below.}
 
-\item{ndraws}{Number of posterior draws used in the search part. Ignored if
-\code{nclusters} is not \code{NULL} or in case of L1 search (because L1 search always
-uses a single cluster). If both (\code{nclusters} and \code{ndraws}) are \code{NULL}, the
-number of posterior draws from the reference model is used for \code{ndraws}.
-See also section "Details" below.}
+\item{ndraws}{Number of posterior draws used in the search part. Ignored
+with a warning if \code{nclusters} is not \code{NULL} (the default is 20) or in case
+of L1 search (because L1 search always uses a single cluster). To use
+\code{ndraws}, set \code{nclusters = NULL}. If both (\code{nclusters} and \code{ndraws}) are
+\code{NULL}, the number of posterior draws from the reference model is used for
+\code{ndraws}. See also section "Details" below.}
 
 \item{nclusters}{Number of clusters of posterior draws used in the search
 part. Ignored in case of L1 search (because L1 search always uses a single
@@ -146,7 +146,11 @@ which the search is continued. If \code{NULL}, then \code{min(19, D)} is used wh
 \code{D} is the number of terms in the reference model (or in \code{search_terms}, if
 supplied). Note that \code{nterms_max} does not count the intercept, so use
 \code{nterms_max = 0} for the intercept-only model. (Correspondingly, \code{D} above
-does not count the intercept.)}
+does not count the intercept.) If the search reaches the submodel with all
+search terms and these are all terms of the reference model, this submodel
+gets the predictive performance of the reference model, without a
+projection (see section "Submodel with all terms of the reference model" in
+\link{projpred-package}).}
 
 \item{penalty}{Only relevant for L1 search. A numeric vector determining the
 relative penalties or costs for the predictors. A value of \code{0} means that
@@ -182,20 +186,11 @@ about this.
 \code{1e-6}). Usually, there is no need to change this.
 }}
 
-\item{lambda_min_ratio}{Deprecated (please use \code{search_control} instead).
-Only relevant for L1 search. Ratio between the smallest and largest lambda
-in the L1-penalized search. This parameter essentially determines how long
-the search is carried out, i.e., how large submodels are explored. No need
-to change this unless the program gives a warning about this.}
-
-\item{nlambda}{Deprecated (please use \code{search_control} instead). Only
-relevant for L1 search. Number of values in the lambda grid for
-L1-penalized search. No need to change this unless the program gives a
-warning about this.}
-
-\item{thresh}{Deprecated (please use \code{search_control} instead). Only relevant
-for L1 search. Convergence threshold when computing the L1 path. Usually,
-there is no need to change this.}
+\item{fulldata_path}{A single logical value. Only for \code{cv_method = "LOO"}
+and \code{validate_search = TRUE}. If \code{TRUE}, each LOO fold also evaluates the
+submodels along the full-data predictor ranking, in the same way as the
+submodels along its own predictor ranking (see section "Note"). This
+takes more time.}
 
 \item{seed}{Pseudorandom number generation (PRNG) seed by which the same
 results can be obtained again if needed. Passed to argument \code{seed} of
@@ -215,11 +210,19 @@ vector of predictor term blocks to consider for the search. Section
 The intercept (\code{"1"}) is always included internally via \code{union()}, so
 there's no difference between including it explicitly or omitting it. The
 default \code{search_terms} considers all the terms in the reference model's
-formula and, for each smooth term, the linear terms of its variables. A
-smooth term can enter the search only after the linear terms of its
-variables that are search terms without a smooth term; the smooth term then
+formula and, for each smooth term, the linear terms of its variables
+(except the factor of a factor smooth) and its \code{by} factor. A smooth term
+can enter the search only after or together with those linear terms of
+its variables (including the factor of a factor smooth and the \code{by}
+factor) that are search terms without a smooth term; the smooth term then
 adds the nonlinear part. To search a smooth term without its linear terms,
-leave these linear terms out of \code{search_terms}.}
+leave these linear terms out of \code{search_terms}. If a linear term of custom
+\code{search_terms} can enter the search only after a smooth term that contains
+it, where it adds nothing, the forward search drops it from the elements
+that also have this smooth term, with a message. (A factor smooth contains
+only the linear term of its factor.) The same holds for a \code{mo()} term of
+the variable of the linear term if the submodels have an intercept.
+Element \code{args_search} of the output then holds the changed \code{search_terms}.}
 
 \item{search_screen}{Only relevant for forward search. \code{NULL} (default) for
 the plain forward search, or a single positive integer m for a screened
@@ -236,9 +239,8 @@ interactions with a factor: the score statistic of each candidate at the
 current submodel, which approximates the reduction of the KL divergence.
 The model matrix of the search terms must be possible to build (for
 example, no missing values and no zero-variance columns). With offsets,
-the score statistic approximates the reduction of the objective that the
-submodels are fitted to, which has no offsets; the exact projections still
-choose the term. We recommend m = 3.
+the score statistic uses the reference and submodel means with offsets.
+We recommend m = 3.
 \item Augmented-data projection with the \code{\link[brms:cumulative]{brms::cumulative()}} family (logit
 or probit link), without offsets, multilevel terms and additive terms,
 and with one model-matrix column per search term (for example, no
@@ -264,7 +266,9 @@ below as well as section "Parallelization" in \link{projpred-package}.}
 \value{
 An object of class \code{vsel}. The elements of this object are not meant
 to be accessed directly but instead via helper functions (see the main
-vignette and \link{projpred-package}).
+vignette and \link{projpred-package}). Exceptions are elements \code{loo_ref} and
+\code{psis_eval_diagnostics} of a \code{\link[=cv_varsel]{cv_varsel()}} result (see section "Details"
+of \code{\link[=cv_varsel]{cv_varsel()}}).
 }
 \description{
 Run the \emph{search} part and the \emph{evaluation} part for a projection predictive
@@ -326,12 +330,14 @@ candidate.
 As a \code{search_terms} example, consider a reference model with formula \code{y ~ x1 + x2 + x3}. Then, to ensure that \code{x1} is always included in the
 candidate models, specify \code{search_terms = c("x1", "x1 + x2", "x1 + x3", "x1 + x2 + x3")} (or, in a simpler way that leads to the same results,
 \code{search_terms = c("x1", "x1 + x2", "x1 + x3")}, for which helper function
-\code{\link[=force_search_terms]{force_search_terms()}} exists). This search would start with \code{y ~ 1} as the
-only candidate at model size 0. At model size 1, \code{y ~ x1} would be the only
-candidate. At model size 2, \code{y ~ x1 + x2} and \code{y ~ x1 + x3} would be the
-two candidates. At the last model size of 3, \code{y ~ x1 + x2 + x3} would be
-the only candidate. As another example, to exclude \code{x1} from the search,
-specify \code{search_terms = c("x2", "x3", "x2 + x3")} (or, in a simpler way
+\code{\link[=force_search_terms]{force_search_terms()}} exists; \code{search_terms = force_search_terms("x1")}
+takes the other terms from the reference model). This search would start
+with \code{y ~ 1} as the only candidate at model size 0. At model size 1,
+\code{y ~ x1} would be the only candidate. At model size 2, \code{y ~ x1 + x2} and
+\code{y ~ x1 + x3} would be the two candidates. At the last model size of 3,
+\code{y ~ x1 + x2 + x3} would be the only candidate. As another example, to
+exclude \code{x1} from the search, specify
+\code{search_terms = c("x2", "x3", "x2 + x3")} (or, in a simpler way
 that leads to the same results, \code{search_terms = c("x2", "x3")}).
 
 The elements of \code{search_terms} are not exclusive alternatives. A
@@ -380,26 +386,58 @@ use the weights either. Argument \code{loo_perturb_alpha} sets \eqn{\alpha}
 searches used (\code{Inf} if they did not use weights). \code{\link[=cv_varsel.vsel]{cv_varsel.vsel()}}
 re-uses the fold-wise predictor rankings only for the same value.
 
+With \code{cv_method = "LOO"} and \code{validate_search = TRUE}, \code{\link[=cv_varsel]{cv_varsel()}} also
+stores the fast PSIS-LOO CV along the full-data search path (as with
+\code{validate_search = FALSE}). \verb{plot(<vsel>, show_fulldata_path = TRUE)}
+shows these results with the results of the validated search (see
+\code{\link[=plot.vsel]{plot.vsel()}}). With \code{fulldata_path = TRUE}, each LOO fold also evaluates
+the submodels along the full-data predictor ranking, in the same way as
+the submodels along its own predictor ranking, and the plot shows these
+results instead. For a submodel size where the first terms of both
+rankings are the same set, the fold re-uses its own results. So the extra
+cost is mainly the projections of the other submodel sizes. With \code{method = "L1"} and \code{refit_prj = FALSE}, the submodels of the search are not
+projections, so \code{fulldata_path = TRUE} has no effect (with a warning), and
+the plot shows the fast PSIS-LOO results.
+
 PSIS uses the Pareto-\eqn{\hat{k}} diagnostic to assess the reliability of
 PSIS-LOO CV. Global option \code{projpred.warn_psis} (default \code{TRUE}) controls
 whether the Pareto-\eqn{\hat{k}} diagnostics may result in warnings. See
 \link[loo:loo-glossary]{loo::loo-glossary} for how to interpret the Pareto-\eqn{\hat{k}} values
-and the warning thresholds. \pkg{projpred} does not support the usually
-recommended moment-matching (see \code{\link[loo:loo_moment_match]{loo::loo_moment_match()}} and
+and the warning thresholds. For PSIS-LOO CV, the \code{vsel} object keeps the
+diagnostics, also when they give no warning:
+\itemize{
+\item Element \code{loo_ref} holds the PSIS-LOO CV results of the reference model
+(for the latent projection, on the original response scale), as
+\code{\link[loo:loo]{loo::loo()}} returns them (class \code{psis_loo}). The functions of \pkg{loo}
+apply to it, for example \verb{loo::pareto_k_table(<vsel>$loo_ref)}.
+\item Element \code{psis_eval_diagnostics} holds the diagnostics (element
+\code{diagnostics} of a \code{psis} object) of the reference model's PSIS-LOO
+weights for the projected draws (or clusters) of the performance
+evaluation. It exists for \code{validate_search = FALSE} and for subsampled
+PSIS-LOO CV, where these weights enter the estimates. The importance
+ratios do not depend on the submodel, so all submodel sizes share these
+diagnostics. Attribute \code{is_method} gives the importance sampling method;
+for \code{"sis"} (see below), the Pareto-\eqn{\hat{k}} values are \code{NA}.
+}
+
+\code{\link[=print.vselsummary]{print.vselsummary()}} gives a line for each of these two sets of
+Pareto-\eqn{\hat{k}} values that has values above the threshold.
+\pkg{projpred} does not support the usually recommended moment-matching (see \code{\link[loo:loo_moment_match]{loo::loo_moment_match()}} and
 \code{\link[brms:loo_moment_match]{brms::loo_moment_match()}}), mixture importance sampling
 (\code{vignette("loo2-mixis", package="loo")}), or \code{reloo}-ing
 (\code{\link[brms:reloo]{brms::reloo()}}). If the reference model PSIS-LOO CV Pareto-\eqn{\hat{k}}
 values are good, but there are high Pareto-\eqn{\hat{k}} values for the
 projected models, you can try increasing the number of draws used for the
-PSIS-LOO CV (\code{ndraws} in case of \code{refit_prj = FALSE}; \code{ndraws_pred} in case
-of \code{refit_prj = TRUE}). If increasing the number of draws does not help and
-if the reference model PSIS-LOO CV Pareto-\eqn{\hat{k}} values are high,
+PSIS-LOO CV (\code{nclusters}, or \code{ndraws} with \code{nclusters = NULL}, in case of
+\code{refit_prj = FALSE}; \code{ndraws_pred} in case of \code{refit_prj = TRUE}). If
+increasing the number of draws does not help and if the reference model
+PSIS-LOO CV Pareto-\eqn{\hat{k}} values are high,
 and the reference model PSIS-LOO CV results change substantially when using
 moment-matching, mixture importance sampling, or \code{reloo}-ing, we recommend
 to use \eqn{K}-fold CV within \code{projpred}.
 
-For PSIS-LOO CV, \pkg{projpred} calls \code{\link[loo:psis]{loo::psis()}} (or, exceptionally,
-\code{\link[loo:sis]{loo::sis()}}, see below) with \code{r_eff = NA}. This is only a problem if there
+For PSIS-LOO CV, \pkg{projpred} calls \code{\link[loo:loo]{loo::loo()}} and \code{\link[loo:psis]{loo::psis()}} (or,
+exceptionally, \code{\link[loo:sis]{loo::sis()}}, see below) with \code{r_eff = NA}. This is only a problem if there
 was extreme autocorrelation between the MCMC iterations when the reference
 model was built. In those cases however, the reference model should not
 have been used anyway, so we don't expect \pkg{projpred}'s \code{r_eff = NA} to

@@ -138,7 +138,8 @@
 #'   have no dispersion parameter or if the submodels do have a dispersion
 #'   parameter, but `object` is `NULL` (in which case `0` is used for `dis`).
 #'   Note that for the [gaussian()] `family`, `dis` is the standard deviation,
-#'   not the variance.
+#'   not the variance. For the negative binomial family, `dis` holds the draws
+#'   of the shape parameter.
 #' @param ... For [get_refmodel.default()] and [get_refmodel.stanreg()]:
 #'   arguments passed to [init_refmodel()]. For the [get_refmodel()] generic:
 #'   arguments passed to the appropriate method. For [init_refmodel()]:
@@ -166,15 +167,143 @@
 #' correlations (here `(x | g)`), and [init_refmodel()] gives a warning (no
 #' warning if all these terms have the same \pkg{brms} correlation ID).
 #'
-#' For additive models (still an experimental feature), only [mgcv::s()] and
-#' [mgcv::t2()] are currently supported as smooth terms. Furthermore, these need
-#' to be called without any arguments apart from the predictor names (symbols).
-#' For example, for smoothing the effect of a predictor `x`, only `s(x)` or
-#' `t2(x)` are allowed. As another example, for smoothing the joint effect of
-#' two predictors `x` and `z`, only `s(x, z)` or `t2(x, z)` are allowed (and
-#' analogously for higher-order joint effects, e.g., of three predictors). Note
+#' For additive models, only [mgcv::s()] and [mgcv::t2()] are currently
+#' supported as smooth terms, written without a
+#' namespace (`s(x)`, not `mgcv::s(x)`). Apart from the
+#' predictors, these can have only the arguments `k` (the basis dimension) and
+#' `bs` (the basis type; one of `"tp"`, `"cr"`, and `"ps"`). The value of `k`
+#' needs to be a whole number and the value of `bs` a string (not a variable or
+#' another expression). In [mgcv::t2()], they can also be given with `c()`, with
+#' one value per predictor. In [mgcv::s()], the bases `"cr"` and `"ps"` need a
+#' single predictor. For example, for smoothing the effect of a predictor
+#' `x`, `s(x)`, `s(x, k = 5)`, `s(x, bs = "cr")`, and `t2(x)` are allowed. For
+#' smoothing the joint effect of two predictors `x` and `z`, `s(x, z)`,
+#' `t2(x, z)`, and `t2(x, z, k = c(4, 6))` are allowed (and analogously for
+#' higher-order joint effects, e.g., of three predictors). A value of `k` below
+#' the smallest basis dimension that \pkg{mgcv} uses for the basis gives an
+#' error, and so do two smooth terms of the same predictors that differ only in
+#' `k` or `bs`. A smooth term can also have the argument `by` with the name of
+#' an unordered factor with at least two levels, for example `s(x, by = id)`
+#' (one smooth for each level of `id`). The search adds such a term together
+#' with the main effect of the factor (here `id + s(x, by = id)`), and the main
+#' effect is also a search term of its own. A smooth term with `by` and a
+#' smooth term of the same predictors without `by` (for example `s(x)` and
+#' `s(x, by = id)`) are not allowed in one formula. A character `by` variable
+#' becomes a factor. Numeric and ordered-factor `by` variables are not
+#' supported. A `by` variable must not be a grouping factor of a group-level
+#' term (for example `s(x, by = g) + (1 | g)`), also not in argument
+#' `search_terms` of [varsel()] and [cv_varsel()], because a level that the fit
+#' does not know has no prediction; use a factor smooth `s(x, g, bs = "fs")`
+#' instead. In
+#' [mgcv::s()], `bs = "fs"` gives a factor smooth (a smooth
+#' with penalized effects for each level of a factor, as a group-level term),
+#' for example `s(x, id, bs = "fs")`. The factor must be the last predictor
+#' and an unordered factor (a character variable becomes a factor), and
+#' argument `by` is not allowed with it. The search adds a factor smooth after
+#' the linear terms of its other predictors, without the main effect of the
+#' factor. For a level of the factor that the submodel fit does not know (for
+#' example in new data or in a LOO CV fold), the factor smooth contributes 0
+#' (the prediction for an average level). The factor must not be a `by`
+#' variable or a variable of a population-level term other than its main
+#' effect. A group-level term of the same factor (for example `(1 | id)`)
+#' overlaps the penalized level effects of the factor smooth. With
+#' `s(x, g, bs = "fs") + (1 | g)`, the factor smooth takes the intercepts of
+#' the levels, so the projected SD of `(1 | g)` can be 0, and new levels of `g`
+#' then get no variation between the groups. Note
 #' that all smooth terms need to be included in `formula` (there is no `random`
 #' argument as in [rstanarm::stan_gamm4()], for example).
+#'
+#' # Monotonic terms
+#'
+#' Monotonic terms `mo(x)` (see [brms::mo()]) are supported for an ordered
+#' factor `x` or an integer `x`. In the submodels, \pkg{projpred} codes `mo(x)`
+#' by the indicators of \eqn{x \geq l_k}{x >= l_k} for the levels \eqn{l_1,
+#' \ldots, l_D}{l_1, ..., l_D} of `x` above the lowest level \eqn{l_0}{l_0}. As
+#' in \pkg{brms}, the levels of an integer `x` are all integers from
+#' \eqn{\min(x)}{min(x)} to \eqn{\max(x)}{max(x)} in the training data, also
+#' those that do not occur in the data (the indicators of such values are equal
+#' to those of the next value). Argument `id` of [brms::mo()] has no effect in
+#' \pkg{projpred}. New data must not have values of `x` outside the levels of
+#' the training data (in \eqn{K}-fold CV, the training data of a fold). An
+#' ordered factor `x` must be a factor or a character vector in new data, and an
+#' integer `x` must be an integer. Monotonic terms are not supported in
+#' group-level terms. A group-level slope of `x` (for example `(x | g)`) is
+#' supported: in the default search terms, its population-level part is
+#' `mo(x)`. The intercept and the indicators of `mo(x)` span the linear term
+#' `x`, so `mo(x)` enters the forward search only after `x` if `x` is a search
+#' term (as a smooth term `s(x)` does), and [project()] drops `x` from a
+#' submodel with an intercept and `mo(x)` (with a message).
+#'
+#' If no observation has a value inside the range of an integer `x`, the
+#' indicator of this value equals the indicator of the next value. In LOO CV
+#' with validated search, this also occurs if only the left-out observation
+#' has the value. The GLM submodel fitter and the fits of additive submodels
+#' on a fixed basis handle equal indicators.
+#' [lme4::lmer()] and [lme4::glmer()] drop one of them with a warning, the
+#' fits of [gamm4::gamm4()] (submodels with group-level and smooth terms)
+#' stop with an error, and the predictions of [MASS::polr()] fail. To avoid
+#' this, use an ordered factor without unused levels.
+#'
+#' In a monotonic projection (see global option `projpred.mo_monotone` below),
+#' the projected effect of each `mo()` term is monotonic: the coefficients of
+#' its indicators have the same sign. If the unconstrained projection of a
+#' projected draw (or cluster) is monotonic, \pkg{projpred} keeps it.
+#' Otherwise, \pkg{projpred} takes the sign from the unconstrained projection
+#' of the same draw onto the full model (all predictor terms of `formula`):
+#' the sign of the sum of the coefficients of the same term (same name and
+#' same coding of its factors).
+#' In `mo(x) * z`, for example, the full-model term `mo(x)` is the effect of
+#' `x` at `z = 0`. If the full model does not have the term (possible with
+#' custom `search_terms`) or if the projection onto the full model fails,
+#' \pkg{projpred} takes the sign of the sum of the unconstrained coefficients
+#' in the submodel. In an interaction of a `mo()` term with a factor (for
+#' example `mo(x):f`), each column of the factor has its own monotonic effect,
+#' as in \pkg{brms}. So in `mo(x) * f`, the effect of `x` within a level of `f`
+#' other than the first is the sum of two monotonic effects, and this sum is
+#' not necessarily monotonic. [mo_effects()] gives the projected effects in the
+#' parametrization of \pkg{brms}.
+#'
+#' Monotonic projections are supported for forward search. They are supported
+#' for submodels without group-level and smooth terms (with the default
+#' submodel fitter), for multilevel submodels with the [gaussian()] family
+#' (also in the latent projection), and for additive submodels with a fit on
+#' a fixed basis (the [gaussian()] family with the identity link, also in the
+#' latent projection, without group-level terms or with random intercepts
+#' only; see section "Draw-wise divergence minimizers" in `?projpred`). The
+#' constrained fit of an additive submodel keeps the smoothing parameters of
+#' the unconstrained fit. They are not supported for L1 search, the
+#' augmented-data projection, custom divergence minimizers, multilevel
+#' submodels without smooth terms with another family, terms with more than
+#' one `mo()` call, and `mo()` calls inside other calls. An additive submodel
+#' without a constrained fit on a fixed basis (for example with a [mgcv::t2()]
+#' term and group-level terms, with group-level slopes, or with another
+#' family) gets the unconstrained projection. With group-level terms and
+#' another family than [gaussian()] (not in the latent projection), [varsel()]
+#' and [cv_varsel()] stop, because the search can reach a multilevel submodel
+#' without smooth terms; [project()] stops only if it projects such a submodel.
+#'
+#' Global option `projpred.mo_monotone` has three values:
+#' * `NA` (the default, also if the option is not set): monotonic
+#'   projections. For an additive submodel without a constrained fit on a
+#'   fixed basis, the coefficients of the indicators are not constrained, and
+#'   \pkg{projpred} gives one message per call of [varsel()], [cv_varsel()] or
+#'   [project()] that names these submodels. For the other unsupported cases,
+#'   \pkg{projpred} throws an error before the search or the projection starts.
+#' * `TRUE`: monotonic projections. \pkg{projpred} throws an error for all
+#'   cases that are not supported, also for an additive submodel without a
+#'   constrained fit on a fixed basis (this error comes when the submodel is
+#'   projected).
+#' * `FALSE`: the coefficients of the indicators are not constrained (so the
+#'   projected effect of `x` is not necessarily monotonic), and all these
+#'   cases are supported. \pkg{projpred} gives no message.
+#'
+#' \pkg{projpred} reads the option when it projects. With `refit_prj = FALSE`,
+#' the submodel fits of the search are reused, so the value of the option at
+#' the time of the search applies. In a parallel run, the workers use the
+#' value of the option in the main R session. In a screened forward search
+#' (argument `search_screen` of [varsel()] and [cv_varsel()]), the screening
+#' criterion ranks the candidates without the monotonicity constraint; the
+#' exact projections onto the m best candidates apply it.
 #'
 #' # Arguments `ref_predfun`, `proj_predfun`, and `div_minimizer`
 #'
@@ -226,7 +355,11 @@
 #'     numeric vector) or `NULL` (for using a vector of ones as weights). In
 #'     LOO CV with `validate_search = TRUE`, the left-out observation gets
 #'     weight 0. `div_minimizer` must then give the fit without this
-#'     observation.
+#'     observation. The default `div_minimizer` gives this fit without the
+#'     response of this observation. For Gaussian additive submodels without
+#'     group-level terms, its fixed basis of the smooth terms uses the predictor
+#'     values of this observation (see option `projpred.smooth_fixed_basis` in
+#'     [internal-global-options]).
 #'     + `projpred_var` accepts an \eqn{N \times S_{\mathrm{prj}}}{N x S_prj}
 #'     matrix of predictive variances (necessary for \pkg{projpred}'s internal
 #'     GLM fitter) in case of the traditional or the latent projection and an
@@ -508,15 +641,15 @@ predict.refmodel <- function(object, newdata = NULL, ynew = NULL,
                              offsetnew = NULL, weightsnew = NULL,
                              type = "response", ...) {
   if (inherits(object, "datafit")) {
-    stop("Cannot make predictions for an `object` of class `datafit`.")
+    rlang::abort("Cannot make predictions for an `object` of class `datafit`.")
   }
   refmodel <- object
   if (!type %in% c("response", "link")) {
-    stop("type should be one of ('response', 'link')")
+    rlang::abort("type should be one of ('response', 'link')")
   }
   if (!is.null(ynew) && (!is.numeric(ynew) || NCOL(ynew) != 1) &&
       is.null(refmodel$family$cats)) {
-    stop("Argument `ynew` must be a numeric vector.")
+    rlang::abort("Argument `ynew` must be a numeric vector.")
   }
   if (!is.null(ynew) && !is.null(refmodel$family$cats) &&
       (!refmodel$family$for_latent || type == "response")) {
@@ -527,10 +660,12 @@ predict.refmodel <- function(object, newdata = NULL, ynew = NULL,
       } else {
         y_unqs_str <- "latent_y_unqs"
       }
-      stop("The levels of the response variable (after coercing it to a ",
-           "`factor`) have to be a subset of `family$cats`. Either modify ",
-           "`ynew` accordingly or see the documentation for extend_family()'s ",
-           "argument `", y_unqs_str, "` to solve this.")
+      rlang::abort(paste0(
+        "The levels of the response variable (after coercing it to a ",
+        "`factor`) have to be a subset of `family$cats`. Either modify ",
+        "`ynew` accordingly or see the documentation for extend_family()'s ",
+        "argument `", y_unqs_str, "` to solve this."
+      ))
     }
     # Re-assign the original levels because some levels might be missing:
     ynew <- factor(ynew, levels = refmodel$family$cats)
@@ -538,25 +673,30 @@ predict.refmodel <- function(object, newdata = NULL, ynew = NULL,
              refmodel$family$for_latent &&
              is.null(refmodel$family$cats) &&
              (is.factor(ynew) || is.character(ynew) || is.logical(ynew))) {
-    stop("If the original (i.e., non-latent) response is `factor`-like, ",
-         "`family$cats` must not be `NULL`. See the documentation for ",
-         "extend_family()'s argument `latent_y_unqs` to solve this.")
+    rlang::abort(paste0(
+      "If the original (i.e., non-latent) response is `factor`-like, ",
+      "`family$cats` must not be `NULL`. See the documentation for ",
+      "extend_family()'s argument `latent_y_unqs` to solve this."
+    ))
   }
 
   if (!is.null(newdata)) {
     newdata <- na.fail(newdata)
   }
-  w_o <- refmodel$extract_model_data(refmodel$fit, newdata = newdata,
-                                     wrhs = weightsnew, orhs = offsetnew,
-                                     extract_y = FALSE)
+  w_o <- with_error_call(refmodel$extract_model_data(
+    refmodel$fit, newdata = newdata, wrhs = weightsnew, orhs = offsetnew,
+    extract_y = FALSE
+  ))
   weightsnew <- w_o$weights
   offsetnew <- w_o$offset
   if (!is.null(newdata) && inherits(refmodel$fit, "stanreg") &&
       length(refmodel$fit$offset) > 0) {
     if ("projpred_internal_offs_stanreg" %in% names(newdata)) {
-      stop("Need to write to column `projpred_internal_offs_stanreg` of ",
-           "`newdata`, but that column already exists. Please rename this ",
-           "column in `newdata` and try again.")
+      rlang::abort(paste0(
+        "Need to write to column `projpred_internal_offs_stanreg` of ",
+        "`newdata`, but that column already exists. Please rename this ",
+        "column in `newdata` and try again."
+      ))
     }
     newdata$projpred_internal_offs_stanreg <- offsetnew
   }
@@ -564,15 +704,23 @@ predict.refmodel <- function(object, newdata = NULL, ynew = NULL,
   ## ref_predfun returns eta = link(mu)
   eta <- refmodel$ref_predfun(refmodel$fit, newdata = newdata,
                               excl_offs = FALSE)
+  # (only the response-scale functions need these variables)
+  data_oscale <- NULL
+  if (refmodel$family$for_latent && type == "response") {
+    data_oscale <- latent_oscale_data(refmodel$family,
+                                      newdata %||% refmodel$fetch_data())
+  }
 
   if (is.null(ynew)) {
     if (type == "link") {
       pred <- eta
     } else {
       if (refmodel$family$for_latent) {
-        pred <- refmodel$family$latent_ilink(
+        pred <- call_oscale(
+          refmodel$family$latent_ilink,
           t(eta), cl_ref = seq_along(refmodel$wdraws_ref),
-          wdraws_ref = rep(1, length(refmodel$wdraws_ref))
+          wdraws_ref = rep(1, length(refmodel$wdraws_ref)),
+          data_oscale = data_oscale
         )
         if (length(dim(pred)) < 2) {
           stop("Unexpected structure for the output of `latent_ilink`.")
@@ -580,7 +728,8 @@ predict.refmodel <- function(object, newdata = NULL, ynew = NULL,
         pred <- latent_epred_apply(
           refmodel$family, pred, dis = refmodel$dis,
           cl_ref = seq_along(refmodel$wdraws_ref),
-          wdraws_ref = rep(1, length(refmodel$wdraws_ref))
+          wdraws_ref = rep(1, length(refmodel$wdraws_ref)),
+          data_oscale = data_oscale
         )
         if (length(dim(pred)) == 3) {
           pred <- arr2augmat(pred, margin_draws = 1)
@@ -609,20 +758,24 @@ predict.refmodel <- function(object, newdata = NULL, ynew = NULL,
   } else {
     ## evaluate the log posterior predictive density at the given ynew values
     if (refmodel$family$for_latent && type == "response") {
-      mu_oscale <- refmodel$family$latent_ilink(
+      mu_oscale <- call_oscale(
+        refmodel$family$latent_ilink,
         t(eta), cl_ref = seq_along(refmodel$wdraws_ref),
-        wdraws_ref = rep(1, length(refmodel$wdraws_ref))
+        wdraws_ref = rep(1, length(refmodel$wdraws_ref)),
+        data_oscale = data_oscale
       )
       if (length(dim(mu_oscale)) < 2) {
         stop("Unexpected structure for the output of `latent_ilink`.")
       }
-      loglik <- refmodel$family$latent_ll_oscale(
+      loglik <- call_oscale(
+        refmodel$family$latent_ll_oscale,
         mu_oscale, dis = refmodel$dis, y_oscale = ynew, wobs = weightsnew,
         cens = eval_el2_not_null(attr(refmodel$family$latent_ll_oscale,
                                       "cens_var"),
                                  newdata %||% refmodel$fetch_data()),
         cl_ref = seq_along(refmodel$wdraws_ref),
-        wdraws_ref = rep(1, length(refmodel$wdraws_ref))
+        wdraws_ref = rep(1, length(refmodel$wdraws_ref)),
+        data_oscale = data_oscale
       )
       if (!is.matrix(loglik)) {
         stop("Unexpected structure for the output of `latent_ll_oscale`.")
@@ -748,12 +901,12 @@ refprd <- function(fit, newdata = NULL) {
 y_wobs_offs <- function(newdata, wrhs = NULL, orhs = NULL, resp_form) {
   if (inherits(wrhs, "formula")) {
     if (is.null(newdata)) {
-      stop("y_wobs_offs() needs non-NULL `newdata` in this case.")
+      rlang::abort("y_wobs_offs() needs non-NULL `newdata` in this case.")
     }
     weights <- eval_rhs(wrhs, newdata)
   } else if (is.null(wrhs)) {
     if (is.null(newdata)) {
-      stop("y_wobs_offs() needs non-NULL `newdata` in this case.")
+      rlang::abort("y_wobs_offs() needs non-NULL `newdata` in this case.")
     }
     weights <- rep(1, nrow(newdata))
   } else {
@@ -762,12 +915,12 @@ y_wobs_offs <- function(newdata, wrhs = NULL, orhs = NULL, resp_form) {
 
   if (inherits(orhs, "formula")) {
     if (is.null(newdata)) {
-      stop("y_wobs_offs() needs non-NULL `newdata` in this case.")
+      rlang::abort("y_wobs_offs() needs non-NULL `newdata` in this case.")
     }
     offset <- eval_rhs(orhs, newdata)
   } else if (is.null(orhs)) {
     if (is.null(newdata)) {
-      stop("y_wobs_offs() needs non-NULL `newdata` in this case.")
+      rlang::abort("y_wobs_offs() needs non-NULL `newdata` in this case.")
     }
     offset <- rep(0, nrow(newdata))
   } else {
@@ -776,7 +929,7 @@ y_wobs_offs <- function(newdata, wrhs = NULL, orhs = NULL, resp_form) {
 
   if (inherits(resp_form, "formula")) {
     if (is.null(newdata)) {
-      stop("y_wobs_offs() needs non-NULL `newdata` in this case.")
+      rlang::abort("y_wobs_offs() needs non-NULL `newdata` in this case.")
     }
     y <- eval_el2(resp_form, newdata)
   } else {
@@ -816,8 +969,10 @@ get_refmodel.projection <- function(object, ...) {
 #' @rdname refmodel-init-get
 #' @export
 get_refmodel.default <- function(object, family = NULL, ...) {
-  return(init_refmodel(object = object, family = family %||% family(object),
-                       ...))
+  return(with_error_call(
+    init_refmodel(object = object, family = family %||% family(object), ...),
+    from = "init_refmodel"
+  ))
 }
 
 # With argument `random`, rstanarm::stan_gamm4() stores the model frame as the
@@ -836,18 +991,52 @@ gamm4_vars_miss <- function(object) {
   return(setdiff(vars_expr, names(data)))
 }
 
+# For t2() terms, mgcv uses one identifiability constraint for the fit and
+# another one for the prediction. The coefficients of an rstanarm::stan_gamm4()
+# fit are in the basis of `fit$x`, which is
+# `predict(fit$jam, type = "lpmatrix") %*% fit$jam$P`, but rstanarm predicts
+# without `P`. This function computes `linpred` (draws x observations, from
+# posterior_linpred() with offsets `offset`) again with the correct
+# population-level part.
+gamm4_linpred_fix <- function(fit, linpred, newdata = NULL, offset) {
+  if (!inherits(fit, "gamm4") || is.null(fit$jam$P)) {
+    return(linpred)
+  }
+  if (is.null(newdata)) {
+    x_jam <- predict(fit$jam, type = "lpmatrix")
+  } else {
+    x_jam <- predict(fit$jam, newdata = newdata, type = "lpmatrix")
+  }
+  beta <- as.matrix(fit, pars = colnames(x_jam))
+  if (!identical(dim(fit$jam$P), rep(ncol(x_jam), 2L)) ||
+      !identical(dim(linpred), c(nrow(beta), nrow(x_jam))) ||
+      length(offset) != nrow(x_jam)) {
+    stop("Unexpected structure of the rstanarm::stan_gamm4() fit. Please ",
+         "notify the package maintainer.")
+  }
+  linpred_fix <- tcrossprod(beta, x_jam %*% fit$jam$P) +
+    rep(offset, each = nrow(beta))
+  if (!is.null(fit$glmod)) {
+    # Add the group-level part:
+    linpred_fix <- linpred_fix + linpred -
+      posterior_linpred(fit, newdata = newdata, re.form = NA, offset = offset)
+  }
+  linpred[] <- as.matrix(linpred_fix)
+  return(linpred)
+}
+
 #' @rdname refmodel-init-get
 #' @export
 get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
                                  cvfun = NULL, cvrefbuilder = NULL, ...) {
   if (!requireNamespace("rstanarm", quietly = TRUE)) {
-    stop("Please install the 'rstanarm' package.")
+    rlang::abort("Please install the 'rstanarm' package.")
   }
   if (!is.null(cvfun) && !is.function(cvfun)) {
-    stop("Argument `cvfun` must be a function or `NULL`.")
+    rlang::abort("Argument `cvfun` must be a function or `NULL`.")
   }
   if (!is.null(cvrefbuilder) && !is.function(cvrefbuilder)) {
-    stop("Argument `cvrefbuilder` must be a function or `NULL`.")
+    rlang::abort("Argument `cvrefbuilder` must be a function or `NULL`.")
   }
 
   # Family ------------------------------------------------------------------
@@ -858,8 +1047,10 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
     if (family == "logistic") {
       family <- "logit"
     } else if (family == "loglog") {
-      stop("Currently, the \"", family, "\" link is not supported by ",
-           "projpred.")
+      rlang::abort(paste0(
+        "Currently, the \"", family, "\" link is not supported by ",
+        "projpred."
+      ))
     }
     family <- structure(list(family = "cumulative_rstanarm",
                              link = family,
@@ -885,8 +1076,10 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
 
   # Weights (for the observations):
   if (family$family == "binomial" && length(object$weights) > 0) {
-    stop("In case of the binomial family, projpred cannot handle observation ",
-         "weights (apart from the numbers of trials).")
+    rlang::abort(paste0(
+      "In case of the binomial family, projpred cannot handle observation ",
+      "weights (apart from the numbers of trials)."
+    ))
   }
   # rstanarm::stan_gamm4() doesn't store obs. weights in `object$weights`:
   if (object$stan_function == "stan_gamm4" &&
@@ -898,9 +1091,11 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
   # The `!all(object$weights == 1)` check is needed for stan_polr() fits:
   if (length(object$weights) > 0 && !all(object$weights == 1)) {
     if ("projpred_internal_wobs_stanreg" %in% names(data)) {
-      stop("Need to write to column `projpred_internal_wobs_stanreg` of ",
-           "`data`, but that column already exists. Please rename this ",
-           "column in `data` and try again.")
+      rlang::abort(paste0(
+        "Need to write to column `projpred_internal_wobs_stanreg` of ",
+        "`data`, but that column already exists. Please rename this ",
+        "column in `data` and try again."
+      ))
     }
     data$projpred_internal_wobs_stanreg <- object$weights
     default_wrhs <- ~ projpred_internal_wobs_stanreg
@@ -920,14 +1115,18 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
            "package maintainer.")
     }
     if (object$stan_function == "stan_gamm4") {
-      stop("Because of rstanarm issue #546 (see GitHub), projpred cannot ",
-           "allow offsets for additive models (fit with ",
-           "rstanarm::stan_gamm4()).")
+      rlang::abort(paste0(
+        "Because of rstanarm issue #546 (see GitHub), projpred cannot ",
+        "allow offsets for additive models (fit with ",
+        "rstanarm::stan_gamm4())."
+      ))
     }
     if ("projpred_internal_offs_stanreg" %in% names(data)) {
-      stop("Need to write to column `projpred_internal_offs_stanreg` of ",
-           "`data`, but that column already exists. Please rename this ",
-           "column in `data` and try again.")
+      rlang::abort(paste0(
+        "Need to write to column `projpred_internal_offs_stanreg` of ",
+        "`data`, but that column already exists. Please rename this ",
+        "column in `data` and try again."
+      ))
     }
     data$projpred_internal_offs_stanreg <- object$offset
     default_orhs <- ~ projpred_internal_offs_stanreg
@@ -941,21 +1140,25 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
     formula <- formula.gamm4(object)
     vars_miss <- gamm4_vars_miss(object)
     if (length(vars_miss) > 0) {
-      stop("The `data` element of this rstanarm::stan_gamm4() fit (with ",
-           "argument `random`) lacks the variable(s) ",
-           paste0("`", vars_miss, "`", collapse = ", "), " of the model ",
-           "formula. This is rstanarm issue #545 ",
-           "(https://github.com/stan-dev/rstanarm/issues/545). To work around ",
-           "it, set `fit$data` to the data frame that you gave to ",
-           "stan_gamm4(), for example with `fit$data <- dat`. Use only the ",
-           "rows that the fit used. Then call get_refmodel() again. K-fold CV ",
-           "with the default `cvfun` still fails because of the same issue.")
+      rlang::abort(paste0(
+        "The `data` element of this rstanarm::stan_gamm4() fit (with ",
+        "argument `random`) lacks the variable(s) ",
+        paste0("`", vars_miss, "`", collapse = ", "), " of the model ",
+        "formula. This is rstanarm issue #545 ",
+        "(https://github.com/stan-dev/rstanarm/issues/545). To work around ",
+        "it, set `fit$data` to the data frame that you gave to ",
+        "stan_gamm4(), for example with `fit$data <- dat`. Use only the ",
+        "rows that the fit used. Then call get_refmodel() again. K-fold CV ",
+        "with the default `cvfun` still fails because of the same issue."
+      ))
     }
     if (!is.null(object$glmod) && nrow(data) != NROW(object$y)) {
-      stop("The `data` element of this rstanarm::stan_gamm4() fit has ",
-           nrow(data), " rows, but the fit has ", NROW(object$y),
-           " rows. Use only the rows that the fit used. The fit leaves out ",
-           "rows with missing values and rows outside of `subset`.")
+      rlang::abort(paste0(
+        "The `data` element of this rstanarm::stan_gamm4() fit has ",
+        nrow(data), " rows, but the fit has ", NROW(object$y),
+        " rows. Use only the rows that the fit used. The fit leaves out ",
+        "rows with missing values and rows outside of `subset`."
+      ))
     }
   } else {
     formula <- formula(object)
@@ -968,16 +1171,22 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
   response_name <- extract_terms_response(formula)$response
   if (length(response_name) == 2) {
     if (family$family != "binomial") {
-      stop("For non-binomial families, a two-column response is not allowed.")
+      rlang::abort(
+        "For non-binomial families, a two-column response is not allowed."
+      )
     }
     if (!is.null(default_wrhs)) {
-      stop("Observation weights other than the numbers of trials are not ",
-           "allowed for the binomial family.")
+      rlang::abort(paste0(
+        "Observation weights other than the numbers of trials are not ",
+        "allowed for the binomial family."
+      ))
     }
     if ("projpred_internal_wobs_stanreg" %in% names(data)) {
-      stop("Need to write to column `projpred_internal_wobs_stanreg` of ",
-           "`data`, but that column already exists. Please rename this ",
-           "column in `data` and try again.")
+      rlang::abort(paste0(
+        "Need to write to column `projpred_internal_wobs_stanreg` of ",
+        "`data`, but that column already exists. Please rename this ",
+        "column in `data` and try again."
+      ))
     }
     data$projpred_internal_wobs_stanreg <- eval_rhs(
       as.formula(paste(
@@ -988,7 +1197,7 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
     default_wrhs <- ~ projpred_internal_wobs_stanreg
     response_name <- response_name[1]
   } else if (length(response_name) > 2) {
-    stop("The response is not allowed to have more than two columns.")
+    rlang::abort("The response is not allowed to have more than two columns.")
   }
   resp_form <- as.formula(paste("~", response_name))
   formula <- update(formula, as.formula(paste(response_name, "~ .")))
@@ -1013,16 +1222,20 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
         if ("projpred_internal_wobs_stanreg" %in% names(newdata)) {
           wrhs <- default_wrhs
         } else {
-          stop("Observation weights for `newdata` must not be `NULL` if the ",
-               "original model was fitted with observation weights.")
+          abort_no_call(paste0(
+            "Observation weights for `newdata` must not be `NULL` if the ",
+            "original model was fitted with observation weights."
+          ))
         }
       }
       if (!is.null(default_orhs) && is.null(orhs)) {
         if ("projpred_internal_offs_stanreg" %in% names(newdata)) {
           orhs <- default_orhs
         } else {
-          stop("Offsets for `newdata` must not be `NULL` if the original ",
-               "model was fitted with offsets.")
+          abort_no_call(paste0(
+            "Offsets for `newdata` must not be `NULL` if the original ",
+            "model was fitted with offsets."
+          ))
         }
       }
     }
@@ -1052,6 +1265,8 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
     }
     linpred_out <- posterior_linpred(fit, newdata = newdata, offset = offs)
     stopifnot(length(dim(linpred_out)) == 2)
+    linpred_out <- gamm4_linpred_fix(fit, linpred_out, newdata = newdata,
+                                     offset = offs)
     aug_data <- fit$stan_function == "stan_polr" && !latent
     if (aug_data) {
       # Since rstanarm::posterior_linpred.stanreg() doesn't offer an argument
@@ -1100,6 +1315,11 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
 
   if (is.null(dis) && !latent && has_dispersion(family)) {
     dis <- data.frame(object)[, "sigma"]
+  } else if (is.null(dis) && !latent &&
+             isTRUE(family$family == "neg_binomial_2")) {
+    # rstanarm calls the shape of the negative binomial family
+    # `reciprocal_dispersion`:
+    dis <- as.matrix(object)[, "reciprocal_dispersion"]
   }
 
   # Augmented-data projection -----------------------------------------------
@@ -1161,8 +1381,11 @@ get_refmodel.stanreg <- function(object, latent = FALSE, dis = NULL,
     ref_predfun = ref_predfun, extract_model_data = extract_model_data,
     dis = dis, cvfun = cvfun, cvrefbuilder = cvrefbuilder
   )
-  return(do_call(init_refmodel, args = c(args_basic, args_augdat, args_latent,
-                                         list(...))))
+  return(with_error_call(
+    do_call("init_refmodel", args = c(args_basic, args_augdat, args_latent,
+                                     list(...))),
+    from = "init_refmodel"
+  ))
 }
 
 #' @rdname refmodel-init-get
@@ -1172,32 +1395,48 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
                           extract_model_data = NULL, cvfun = NULL,
                           cvfits = NULL, dis = NULL, cvrefbuilder = NULL,
                           called_from_cvrefbuilder = FALSE, ...) {
+  # brms calls init_refmodel() through do_call(), so the call of this frame is
+  # `.fun()`. Then errors about user input name the innermost get_refmodel()
+  # call (or have no call):
+  if (identical(rlang::call_name(sys.call()), ".fun")) {
+    rlang::local_error_call(get_refmodel_frame())
+  }
+
   # Family ------------------------------------------------------------------
 
-  family <- extend_family(family, ...)
+  family <- with_error_call(extend_family(family, ...), from = "extend_family")
 
   if (!called_from_cvrefbuilder) {
     if (family$family == "Student_t") {
-      warning("Support for the `Student_t` family is still experimental.")
+      warning("The `Student_t()` family is deprecated, and project(), ",
+              "varsel(), and cv_varsel() do not support it. For a ",
+              "Student-t reference model, use the latent projection (see ",
+              "the latent-projection vignette).")
     } else if (family$family == "Gamma") {
       warning("Support for the `Gamma` family is still experimental.")
     }
   }
 
   if (family$family == "categorical" && family$link != "logit") {
-    stop("For the brms::categorical() family, projpred only supports the ",
-         "logit link.")
+    rlang::abort(paste0(
+      "For the brms::categorical() family, projpred only supports the ",
+      "logit link."
+    ))
   }
 
   # Special case: `datafit` -------------------------------------------------
 
   proper_model <- !is.null(object)
   if (!proper_model && family$for_augdat) {
-    stop("Currently, the augmented-data projection may not be combined with ",
-         "`object = NULL` (i.e., a `datafit`).")
+    rlang::abort(paste0(
+      "Currently, the augmented-data projection may not be combined with ",
+      "`object = NULL` (i.e., a `datafit`)."
+    ))
   } else if (!proper_model && family$for_latent) {
-    stop("Currently, the latent projection may not be combined with ",
-         "`object = NULL` (i.e., a `datafit`).")
+    rlang::abort(paste0(
+      "Currently, the latent projection may not be combined with ",
+      "`object = NULL` (i.e., a `datafit`)."
+    ))
   }
 
   # Formula -----------------------------------------------------------------
@@ -1205,6 +1444,9 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
   stopifnot(inherits(formula, "formula"))
   data <- na.fail(data)
   stopifnot(is.data.frame(data))
+  # (Before update() below changes the order of the variables.)
+  mo_order <- mo_vars_order(formula)
+  formula <- mo_formula_env(formula)
   fml_ids <- rm_group_ids(formula, verbose = !called_from_cvrefbuilder)
   formula <- expand_formula(fml_ids$formula, data)
   if (!as.logical(attr(terms(formula), "intercept"))) {
@@ -1216,18 +1458,23 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
     formula <- update(formula, . ~ . + 1)
   }
   fml_extractions <- extract_terms_response(formula)
+  check_mo_terms(fml_extractions)
   response_name <- fml_extractions$response
   if (length(response_name) == 2) {
     if (family_resp(family) != "binomial") {
-      stop("For non-binomial families, a two-column response is not allowed.")
+      rlang::abort(
+        "For non-binomial families, a two-column response is not allowed."
+      )
     } else if (family$for_augdat || family$for_latent) {
-      stop("Currently, the ",
-           if (family$for_augdat) "augmented-data" else "latent",
-           " projection may not be combined with a 2-column response. ",
-           binom_trials_hint(family, "2col"), call. = FALSE)
+      rlang::abort(paste0(
+        "Currently, the ",
+        if (family$for_augdat) "augmented-data" else "latent",
+        " projection may not be combined with a 2-column response. ",
+        binom_trials_hint(family, "2col")
+      ))
     }
   } else if (length(response_name) > 2) {
-    stop("The response is not allowed to have more than two columns.")
+    rlang::abort("The response is not allowed to have more than two columns.")
   }
   # 2-column binomial response: the default `extract_model_data` below uses the
   # row sums (the numbers of trials) as observation weights.
@@ -1246,13 +1493,17 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
   formula <- update(formula, paste(response_name[1], "~ ."))
   add_trms <- fml_extractions$additive_terms
   grp_trms <- fml_extractions$group_terms
+  data <- check_smooth_by_data(
+    add_trms, data, pop_terms = c(fml_extractions$individual_terms,
+                                  fml_extractions$interaction_terms),
+    grp_terms = grp_trms
+  )
   if (length(add_trms) > 0) {
     if (family$for_augdat) {
-      stop("Currently, the augmented-data projection may not be combined with ",
-           "additive models.")
-    } else if (getOption("projpred.warn_additive_experimental", TRUE) &&
-               !called_from_cvrefbuilder) {
-      warning("Support for additive models is still experimental.")
+      rlang::abort(paste0(
+        "Currently, the augmented-data projection may not be combined with ",
+        "additive models."
+      ))
     }
   }
   # Terms of one grouping factor with the same brms ID are one correlated block
@@ -1292,8 +1543,10 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
   }
   if (family$family == "categorical" &&
       length(fml_extractions$offset_terms) > 0) {
-    stop("Currently, offsets are not supported in case of the ",
-         "brms::categorical() family.")
+    rlang::abort(paste0(
+      "Currently, offsets are not supported in case of the ",
+      "brms::categorical() family."
+    ))
   }
 
   # Functions ---------------------------------------------------------------
@@ -1320,10 +1573,12 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
         # come from the formula environment):
         vars_2col <- intersect(all.vars(wrhs_2col), names(data))
         if (!all(vars_2col %in% names(newdata))) {
-          stop("For a reference model with a 2-column response, the ",
-               "observation weights (numbers of trials) for `newdata` come ",
-               "from the response columns. Supply these columns in `newdata` ",
-               "or supply argument `weightsnew`.")
+          abort_no_call(paste0(
+            "For a reference model with a 2-column response, the ",
+            "observation weights (numbers of trials) for `newdata` come ",
+            "from the response columns. Supply these columns in `newdata` ",
+            "or supply argument `weightsnew`."
+          ))
         }
         wrhs <- wrhs_2col
       }
@@ -1336,16 +1591,20 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
     newdata <- newdata %||% data
     mdat <- extract_model_data_usr(object = object, newdata = newdata, ...)
     if (length(mdat$weights) != nrow(newdata)) {
-      stop("The function supplied to argument `extract_model_data` of ",
-           "init_refmodel() needs to return an element `weights` with length ",
-           "equal to the number of observations.")
+      abort_no_call(paste0(
+        "The function supplied to argument `extract_model_data` of ",
+        "init_refmodel() needs to return an element `weights` with length ",
+        "equal to the number of observations."
+      ))
     }
     if (length(mdat$offset) != nrow(newdata)) {
-      stop("The function supplied to argument `extract_model_data` of ",
-           "init_refmodel() needs to return an element `offset` with length ",
-           "equal to the number of observations.")
+      abort_no_call(paste0(
+        "The function supplied to argument `extract_model_data` of ",
+        "init_refmodel() needs to return an element `offset` with length ",
+        "equal to the number of observations."
+      ))
     }
-    check_wobs_aug_lat(family, mdat$weights)
+    check_wobs_aug_lat(family, mdat$weights, call = NULL)
     return(mdat)
   }
 
@@ -1504,11 +1763,21 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
     }
   }
 
+  # The default divergence minimizer has attribute "projpred_default" with its
+  # name (see uses_divmin()):
   if (is.null(div_minimizer)) {
     if (!family$for_augdat) {
-      div_minimizer <- divmin
+      div_minimizer <- structure(divmin, projpred_default = "divmin")
     } else {
-      div_minimizer <- divmin_augdat
+      div_minimizer <- structure(divmin_augdat,
+                                 projpred_default = "divmin_augdat")
+    }
+  } else if (is.null(attr(div_minimizer, "projpred_default"))) {
+    if (identical(div_minimizer, divmin)) {
+      div_minimizer <- structure(divmin, projpred_default = "divmin")
+    } else if (identical(div_minimizer, divmin_augdat)) {
+      div_minimizer <- structure(divmin_augdat,
+                                 projpred_default = "divmin_augdat")
     }
   }
 
@@ -1516,6 +1785,8 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
   # predictions for the training data can use the stored submodel model
   # matrices (see mu_fun() below):
   proj_predfun_is_subprd <- is.null(proj_predfun) && !family$for_augdat
+  # (For check_newdata_vars(), see the attribute of `mu_fun` below.)
+  proj_predfun_dflt <- is.null(proj_predfun)
   if (is.null(proj_predfun)) {
     if (!family$for_augdat) {
       proj_predfun <- subprd
@@ -1570,6 +1841,9 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
     }
     return(pred_sub)
   }
+  # Whether the submodel predictions use the default `proj_predfun`, which
+  # needs the variables of the submodel formula (see check_newdata_vars()):
+  attr(mu_fun, "projpred_default_predfun") <- proj_predfun_dflt
 
   fetch_data_wrapper <- function(obs = NULL) {
     fetch_data(data, obs = obs)
@@ -1622,21 +1896,31 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
 
   # Data --------------------------------------------------------------------
 
-  model_data <- extract_model_data(object, newdata = NULL, extract_y = TRUE)
+  # (The errors of the functions above about user input have no call, see
+  # abort_no_call().)
+  model_data <- with_error_call(
+    extract_model_data(object, newdata = NULL, extract_y = TRUE)
+  )
   weights <- model_data$weights
   offset <- model_data$offset
+  # The linear predictors with offsets of the latent projection (kept for
+  # `eta` below, which is the same matrix if there are no offsets):
+  eta_lat_offs <- NULL
   if (family$for_latent) {
-    y <- rowMeans(ref_predfun(
+    eta_lat_offs <- ref_predfun(
       object, excl_offs = FALSE,
       mlvl_allrandom = getOption("projpred.mlvl_proj_ref_new", FALSE)
-    ))
+    )
+    y <- rowMeans(eta_lat_offs)
     y_oscale <- model_data$y
     if (is.null(family$cats) &&
         (is.factor(y_oscale) || is.character(y_oscale) ||
          is.logical(y_oscale))) {
-      stop("If the original (i.e., non-latent) response is `factor`-like, ",
-           "`family$cats` must not be `NULL`. See the documentation for ",
-           "extend_family()'s argument `latent_y_unqs` to solve this.")
+      rlang::abort(paste0(
+        "If the original (i.e., non-latent) response is `factor`-like, ",
+        "`family$cats` must not be `NULL`. See the documentation for ",
+        "extend_family()'s argument `latent_y_unqs` to solve this."
+      ))
       # Alternatively, we could think about `family$cats <- levels(y_oscale)`.
       # But the error message is conceptually more desirable because it avoids
       # the retrospective modification of extend_family() output.
@@ -1645,10 +1929,12 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
       y_oscale <- as.factor(y_oscale)
       stopifnot(nlevels(y_oscale) >= 2)
       if (!identical(levels(y_oscale), family$cats)) {
-        stop("The levels of the response variable (after coercing it to a ",
-             "`factor`) have to be identical to `family$cats`. See the ",
-             "documentation for extend_family()'s argument `latent_y_unqs` to ",
-             "solve this.")
+        rlang::abort(paste0(
+          "The levels of the response variable (after coercing it to a ",
+          "`factor`) have to be identical to `family$cats`. See the ",
+          "documentation for extend_family()'s argument `latent_y_unqs` to ",
+          "solve this."
+        ))
       }
     } else if (family$family_oscale == "binomial") {
       if (!all(is_wholenumber(y_oscale))) {
@@ -1656,9 +1942,11 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
         # proportions of successes), in contrast to glm() where this is possible
         # for a 1-column response if the multiplication with the weights gives
         # whole numbers:
-        stop("If the original family is the binomial family, the original ",
-             "response values must be numbers of successes (not proportions ",
-             "of successes).")
+        rlang::abort(paste0(
+          "If the original family is the binomial family, the original ",
+          "response values must be numbers of successes (not proportions ",
+          "of successes)."
+        ))
       } else if (all(y_oscale %in% c(0, 1)) &&
                  length(response_name) == 1 &&
                  !all(weights == 1)) {
@@ -1690,10 +1978,12 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
     y <- as.factor(y)
     stopifnot(nlevels(y) >= 2)
     if (!identical(levels(y), family$cats)) {
-      stop("The levels of the response variable (after coercing it to a ",
-           "`factor`) have to be identical to `family$cats`. See the ",
-           "documentation for extend_family()'s argument `augdat_y_unqs` to ",
-           "solve this.")
+      rlang::abort(paste0(
+        "The levels of the response variable (after coercing it to a ",
+        "`factor`) have to be identical to `family$cats`. See the ",
+        "documentation for extend_family()'s argument `augdat_y_unqs` to ",
+        "solve this."
+      ))
     }
   } else if (family$family == "binomial") {
     if (!all(is_wholenumber(y))) {
@@ -1701,8 +1991,10 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
       # proportions of successes), in contrast to glm() where this is possible
       # for a 1-column response if the multiplication with the weights gives
       # whole numbers:
-      stop("In case of the binomial family, the response values must be ",
-           "numbers of successes (not proportions of successes).")
+      rlang::abort(paste0(
+        "In case of the binomial family, the response values must be ",
+        "numbers of successes (not proportions of successes)."
+      ))
     } else if (all(y %in% c(0, 1)) &&
                length(response_name) == 1 &&
                !all(weights == 1)) {
@@ -1718,11 +2010,31 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
   # the latent projection reject above, so this is only a guard:
   check_wobs_aug_lat(family, weights)
 
+  # The reference model predictions exclude the offsets (see ref_predfun()
+  # above): for an offset of -Inf or Inf (for example zero exposure), they are
+  # `NaN`, and so are `mu` and `mu_offs`:
+  if (!all(is.finite(offset))) {
+    rlang::abort(paste0(
+      "Currently, projpred supports offsets only if all offsets are ",
+      "finite. Non-finite offsets (for example -Inf for zero exposure) ",
+      "give undefined reference model predictions without offsets. ",
+      "Remove these observations from the data."
+    ))
+  }
   if (!proper_model && !all(offset == 0)) {
     # Disallow offsets for `datafit`s because the submodel fitting does not take
     # offsets into account (but `<refmodel>$mu` contains the observed response
     # values which inevitably "include" the offsets):
-    stop("For a `datafit`, offsets are not allowed.")
+    rlang::abort("For a `datafit`, offsets are not allowed.")
+  }
+  # With the sqrt or the identity link, an offset can give means <= 0 at the
+  # start of the negative binomial fit:
+  if (identical(family$family, "negbinomial") && !all(offset == 0) &&
+      !identical(family$link, "log")) {
+    rlang::abort(paste0(
+      "Currently, projpred supports offsets for the negative binomial ",
+      "family only with the log link."
+    ))
   }
 
   # The contrasts of the factor predictors (`contrasts` attributes of the
@@ -1753,9 +2065,19 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
   # augmented-rows matrix containing the probabilities for each of the response
   # categories (at each observation and each posterior draw).
   if (proper_model) {
-    eta <- ref_predfun(
-      object, mlvl_allrandom = getOption("projpred.mlvl_proj_ref_new", FALSE)
-    )
+    if (!is.null(eta_lat_offs) && all(offset == 0) &&
+        !getOption("projpred.mlvl_proj_ref_new", FALSE)) {
+      # Without offsets, the linear predictors without offsets are those with
+      # offsets, so do not call ref_predfun() again. (With global option
+      # `projpred.mlvl_proj_ref_new`, each call draws new group-level
+      # effects, so the calls differ.)
+      eta <- eta_lat_offs
+    } else {
+      eta <- ref_predfun(
+        object, mlvl_allrandom = getOption("projpred.mlvl_proj_ref_new", FALSE)
+      )
+    }
+    rm(eta_lat_offs)
     mu <- family$linkinv(eta)
   } else {
     if (family$family != "binomial") {
@@ -1782,6 +2104,14 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
 
   # Miscellaneous -----------------------------------------------------------
 
+  # A `datafit` has the observed response as its predictive distribution. For
+  # the negative binomial family, this is not a distribution with a shape:
+  if (!proper_model && identical(family$family, "negbinomial")) {
+    rlang::abort(paste0(
+      "Currently, projpred does not support a `datafit` with the negative ",
+      "binomial family."
+    ))
+  }
   ndraws <- ncol(mu)
   warn_allrandom_dis <- getOption("projpred.warn_allrandom_dis", TRUE)
   if (is.null(dis)) {
@@ -1803,7 +2133,14 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
       dis <- rep(NA, ndraws)
     } else {
       if (proper_model) {
-        stop("Please supply argument `dis`.")
+        if (identical(family$family, "negbinomial")) {
+          rlang::abort(paste0(
+            "Please supply argument `dis`. For the negative binomial ",
+            "family, `dis` holds the draws of the shape parameter (for ",
+            "example, `as.data.frame(<brmsfit>)$shape`)."
+          ))
+        }
+        rlang::abort("Please supply argument `dis`.")
       } else {
         dis <- 0
       }
@@ -1842,12 +2179,20 @@ init_refmodel <- function(object, data, formula, family, ref_predfun = NULL,
     fit = object, formula, div_minimizer, family, eta, mu, mu_offs, dis, y,
     fetch_data = fetch_data_wrapper, wobs = weights, wdraws_ref, offset, cvfun,
     cvfits, extract_model_data, ref_predfun, mu_fun, cvrefbuilder,
-    y_oscale = y_oscale %||% y, nobs = nrow(data), contrasts = ctrs
+    y_oscale = y_oscale %||% y, nobs = nrow(data), contrasts = ctrs,
+    mo_order
   )
   if (proper_model) {
     class(refmodel) <- "refmodel"
   } else {
     class(refmodel) <- c("datafit", "refmodel")
+  }
+  if (family$for_latent) {
+    # The value of global option `projpred.mlvl_proj_ref_new` for `mu_offs`.
+    # loo_varsel() reuses `mu_offs` only if this value is `FALSE`: with
+    # `TRUE`, each ref_predfun() call draws new group-level effects.
+    attr(refmodel, "projpred_mlvl_proj_ref_new") <-
+      getOption("projpred.mlvl_proj_ref_new", FALSE)
   }
 
   return(refmodel)
@@ -1884,7 +2229,7 @@ binom_trials_hint <- function(family, what) {
 
 # Stop if the augmented-data or the latent projection gets observation weights
 # other than 1. For the binomial family, the message names the workarounds.
-check_wobs_aug_lat <- function(family, weights) {
+check_wobs_aug_lat <- function(family, weights, call = rlang::caller_env()) {
   if (!family$for_augdat && !family$for_latent) return(invisible(TRUE))
   if (all(weights == 1)) return(invisible(TRUE))
   prj_type <- if (family$for_augdat) "augmented-data" else "latent"
@@ -1892,6 +2237,16 @@ check_wobs_aug_lat <- function(family, weights) {
                 "combined with observation weights (other than 1).")
   if (identical(family_resp(family), "binomial")) {
     msg <- paste(msg, binom_trials_hint(family, "weights"))
+  } else if (isTRUE(family_resp(family) %in% fams_trials_brms())) {
+    msg <- paste0(
+      msg, " For the brms family `", family_resp(family), "()`, these ",
+      "weights are probably the numbers of trials. The latent projection ",
+      "needs observation weights of 1 and response-scale functions that use ",
+      "the numbers of trials. Supply them via init_refmodel() (an ",
+      "`extract_model_data` function that returns weights of 1, and ",
+      "`latent_ilink`, `latent_ll_oscale` and `latent_ppd_oscale`), or use a ",
+      "version of the fitting package that gives them."
+    )
   }
-  stop(msg, call. = FALSE)
+  rlang::abort(msg, call = call)
 }
